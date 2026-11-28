@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
 ﻿import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -1310,11 +1312,14 @@ const paidVerifyConditionsToolV2 =
     paidVerifyConditionsTool,
   );
 
+const skills = await loadSkills(fileURLToPath(new URL("../skills/", import.meta.url)));
+
 const handler = createMcpHandler(() => {
   const server = new McpServer({
     name: "mcp-x402",
     version: SERVICE_VERSION,
   });
+  skills.attach(server);
 
   server.registerTool(
     "preview_verification",
