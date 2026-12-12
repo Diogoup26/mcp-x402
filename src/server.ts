@@ -41,6 +41,7 @@ import {
   type McpPrePaymentRejectionCategory,
   type SupportedMcpToolName,
 } from "./mcp-observability.js";
+import { paidToolOutput } from "./mcp-paid-output.js";
 import {
   BAZAAR_ARGUMENT_DESCRIPTIONS,
   BAZAAR_OUTPUT_SCHEMAS,
@@ -1357,7 +1358,7 @@ const handler = createMcpHandler(() => {
       title: "General AI consultation",
       description: MCP_TOOL_DESCRIPTIONS.consultar_ia,
       inputSchema: consultInput,
-      outputSchema: consultOutputSchema,
+      outputSchema: paidToolOutput(consultOutputSchema),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1388,7 +1389,7 @@ const handler = createMcpHandler(() => {
       title: "Analyze a public web page",
       description: MCP_TOOL_DESCRIPTIONS.analisar_url,
       inputSchema: analyzeUrlInput,
-      outputSchema: analyzeOutputSchema,
+      outputSchema: paidToolOutput(analyzeOutputSchema),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1424,7 +1425,7 @@ const handler = createMcpHandler(() => {
       title: "Verify conditions with evidence",
       description: MCP_TOOL_DESCRIPTIONS.verificar_condicoes,
       inputSchema: verifyConditionsInput,
-      outputSchema: verificationOutputSchema,
+      outputSchema: paidToolOutput(verificationOutputSchema),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
