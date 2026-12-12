@@ -18,6 +18,7 @@ import { declareDiscoveryExtension } from '@x402/extensions/bazaar';
 import { load } from "cheerio";
 import OpenAI from "openai";
 import { DEFAULT_OPENAI_MODEL, estimateModelCostUsd } from "./openai-model.js";
+import { InferenceFailure, inferenceFailure, inspectModel, requireAnswer } from "./inference.js";
 import * as z from "zod/v4";
 import helmet from "helmet";
 import type { ErrorRequestHandler } from "express";
@@ -168,6 +169,7 @@ type McpTraceState = {
   executionStartedAt: number | null;
   executionFinishedAt: number | null;
   executionSucceeded: boolean | null;
+  executionErrorCategory: string | null;
   settlementAttempted: boolean;
   settlementSucceeded: boolean | null;
   settlementNetwork: string | null;
@@ -303,6 +305,7 @@ function createMcpTraceState(): McpTraceState {
     executionStartedAt: null,
     executionFinishedAt: null,
     executionSucceeded: null,
+    executionErrorCategory: null,
     settlementAttempted: false,
     settlementSucceeded: null,
     settlementNetwork: null,
@@ -475,6 +478,7 @@ function createMcpPaymentHooks(
       logMcpLifecycle("mcp_execution_finished", {
         toolName: expectedToolName,
         executionSucceeded,
+        ...(!executionSucceeded && { executionErrorCategory: trace?.state.executionErrorCategory ?? "unknown_failure" }),
         executionMs:
           trace?.state.executionStartedAt !== null &&
           trace?.state.executionStartedAt !== undefined
@@ -688,7 +692,7 @@ function getOpenAIClient(): OpenAI {
   const apiKey = process.env.OPENAI_API_KEY;
 
   if (!apiKey) {
-    throw new Error("OPENAI_API_KEY não foi encontrada no ambiente.");
+    throw new InferenceFailure("ai_key_missing");
   }
 
   openAIClient ??= new OpenAI({ apiKey, timeout: 120_000 });
@@ -696,6 +700,25 @@ function getOpenAIClient(): OpenAI {
 }
 
 async function askOpenAI(
+  prompt: string,
+  operation: "consultar_ia" | "analisar_url" | "verificar_condicoes",
+  maxOutputTokens: number,
+): Promise<string> {
+  try {
+    return await generateAnswer(prompt, operation, maxOutputTokens);
+  } catch (error) {
+    const failure = inferenceFailure(error);
+    const trace = mcpRequestContext.getStore() ?? requestContext.getStore();
+    console.log(JSON.stringify({
+      timestamp: new Date().toISOString(), level: "warn", event: "openai_failure",
+      requestId: trace?.requestId ?? null, operation,
+      category: failure.category, httpStatus: failure.httpStatus,
+    }));
+    throw failure;
+  }
+}
+
+async function generateAnswer(
   prompt: string,
   operation: "consultar_ia" | "analisar_url" | "verificar_condicoes",
   maxOutputTokens: number,
@@ -749,13 +772,7 @@ async function askOpenAI(
     }),
   );
 
-  const answer = response.output_text.trim();
-
-  if (!answer) {
-    throw new Error("A OpenAI devolveu uma resposta vazia.");
-  }
-
-  return answer;
+  return requireAnswer(response);
 }
 
 function isBlockedIp(address: string): boolean {
@@ -1377,11 +1394,7 @@ const handler = createMcpHandler(({ era, requestInfo }) => {
           structuredContent: output,
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Erro desconhecido";
-        return {
-          isError: true,
-          content: [{ type: "text", text: `Falha ao consultar a IA: ${message}` }],
-        };
+        return mcpExecutionFailure(error);
       }
     }),
   );
@@ -1413,11 +1426,7 @@ const handler = createMcpHandler(({ era, requestInfo }) => {
           structuredContent: analysis,
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Erro desconhecido";
-        return {
-          isError: true,
-          content: [{ type: "text", text: `Falha ao analisar o URL: ${message}` }],
-        };
+        return mcpExecutionFailure(error);
       }
     }),
   );
@@ -1453,18 +1462,7 @@ const handler = createMcpHandler(({ era, requestInfo }) => {
           structuredContent: verification,
         };
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Erro desconhecido";
-
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: `Falha ao verificar as condições: ${message}`,
-            },
-          ],
-        };
+        return mcpExecutionFailure(error);
       }
     }),
   );
@@ -1760,7 +1758,17 @@ function getUnixMillisecondsHeader(value: string | undefined): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+function mcpExecutionFailure(error: unknown) {
+  const trace = mcpRequestContext.getStore();
+  if (trace) trace.state.executionErrorCategory = classifyExecutionError(error);
+  return {
+    isError: true as const,
+    content: [{ type: "text" as const, text: "[execution_failed] Não foi possível concluir a ferramenta. Verifique a liquidação antes de repetir." }],
+  };
+}
+
 function classifyExecutionError(error: unknown): string {
+  if (error instanceof InferenceFailure) return error.category;
   const message = error instanceof Error ? error.message.toLowerCase() : "";
 
   if (message.includes("timeout") || message.includes("timed out")) {
@@ -2132,6 +2140,8 @@ app.use((req, res, next) => {
       mcpExecutionSucceeded: isMcpEndpoint
         ? mcpTraceState.executionSucceeded
         : null,
+      ...(isMcpEndpoint && mcpTraceState.executionSucceeded === false &&
+        { mcpExecutionErrorCategory: mcpTraceState.executionErrorCategory ?? "unknown_failure" }),
       mcpExecutionMs:
         isMcpEndpoint && mcpTraceState.executionStartedAt !== null
           ? (mcpTraceState.executionFinishedAt ?? Date.now()) -
@@ -3629,6 +3639,14 @@ app.all(["/analyze", "/verify-conditions"], (req, res) => {
 app.use(safeJsonErrorHandler);
 
 app.listen(PORT, HOST, () => {
+  if (process.env.RAILWAY_ENVIRONMENT_NAME === "production") {
+    void inspectModel(getOpenAIClient, OPENAI_MODEL).then(result => {
+      console.log(JSON.stringify({
+        timestamp: new Date().toISOString(), event: "openai_model_check",
+        level: result.category === "model_visible" ? "info" : "warn", ...result,
+      }));
+    });
+  }
   const displayHost = HOST === "0.0.0.0" ? "localhost" : HOST;
   console.log(`MCP ativo em http://${displayHost}:${PORT}/mcp`);
   console.log(`Health endpoint: http://${displayHost}:${PORT}/health`);

@@ -8,6 +8,44 @@ import test from "node:test";
 import { generatePrivateKey } from "viem/accounts";
 import { DeliveryRegistry, deliveryInput } from "../dist/delivery.js";
 import { DeliveryReporter } from "../dist/delivery-buyer.js";
+import { APIConnectionError, APIConnectionTimeoutError } from "openai";
+import { inferenceFailure, inspectModel, requireAnswer } from "../dist/inference.js";
+
+test("classifies structured AI failures without copying private provider details", () => {
+  for (const [status, code, category] of [
+    [401, "invalid_api_key", "ai_authentication"], [403, null, "ai_permission"],
+    [404, "model_not_found", "ai_model_unavailable"], [404, null, "ai_not_found"],
+    [429, "credit_balance_exhausted", "ai_no_credit"], [429, "insufficient_quota", "ai_quota"],
+    [429, "rate_limit_exceeded", "ai_rate_limit"], [429, "unrecognized", "ai_limit_unspecified"],
+    [429, "project_spend_limit_exceeded", "ai_spend_limit"], [502, null, "ai_upstream"],
+    [400, "unsupported_parameter", "ai_input_rejected"],
+  ]) {
+    const failure = inferenceFailure({status, error:{code, message:"raw private detail"}, headers:{key:"private"}});
+    assert.equal(failure.category, category);
+    assert.equal(failure.httpStatus, status);
+    assert.doesNotMatch(JSON.stringify(failure) + failure.message, /private|unrecognized/);
+  }
+  assert.equal(inferenceFailure(new APIConnectionTimeoutError()).category, "ai_timeout");
+  assert.equal(inferenceFailure(new APIConnectionError({})).category, "ai_connection");
+  assert.equal(inferenceFailure(Error("429 model_not_found")).category, "ai_unclassified");
+  assert.equal(requireAnswer({output_text:"  ok  "}), "ok");
+  assert.throws(() => requireAnswer({output_text:" "}), {category:"ai_empty_output"});
+  assert.throws(() => requireAnswer({incomplete_details:{reason:"max_output_tokens"}}), {category:"ai_output_limit"});
+});
+
+test("catalogue check only requests metadata once and never requires a response generation", async () => {
+  let calls = 0;
+  const client = () => ({models:{retrieve:async (model, options) => {
+    calls++;
+    assert.equal(options.maxRetries, 0);
+    assert.equal(options.fetchOptions.redirect, "error");
+    return {object:"model", id:model};
+  }}});
+  assert.deepEqual(await inspectModel(client, "local"), {category:"model_visible",httpStatus:200});
+  assert.equal(calls, 1);
+  assert.deepEqual(await inspectModel(() => { throw {status:401, message:"private"}; }, "local"),
+    {category:"ai_authentication",httpStatus:401});
+});
 
 const origin = "https://seller.example", network = "eip155:8453";
 const example = "https://example.com/";
@@ -85,9 +123,11 @@ test("reference buyers against loopback with isolated facilitator, page and mode
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
   const env = process.env, argv = process.argv, exit = process.exitCode;
   const nativeFetch = globalThis.fetch, listen = http.Server.prototype.listen, lookup = dns.lookup;
-  let server, local, payments = 0, executions = 0, failReport = false;
+  let server, local, payments = 0, executions = 0, failReport = false, failAi = false;
+  const feedback = [], observedOutput = [], catalogue = [];
   const rows = [], posts = [], errors = [], blocked = [];
   process.env = {
+    RAILWAY_ENVIRONMENT_NAME: "production", OPENAI_MODEL: "test-model",
     HOST: "127.0.0.1", PORT: "0", PUBLIC_SERVICE_URL: origin, NO_PROXY: "127.0.0.1",
     X402_NETWORK: network, X402_PAY_TO: "0x1111111111111111111111111111111111111111",
     EVM_PRIVATE_KEY: generatePrivateKey(), OPENAI_API_KEY: "local-only", CDP_API_KEY_ID: "test-only",
@@ -108,10 +148,12 @@ test("reference buyers against loopback with isolated facilitator, page and mode
     return [{ address: "93.184.216.34", family: 4 }];
   };
   syncBuiltinESMExports();
-  t.mock.method(console, "log", input => {
+  t.mock.method(console, "log", (input, ...args) => {
+    if (failAi) observedOutput.push(input, ...args);
     if (typeof input === "string" && input.startsWith("{")) {
       const row = JSON.parse(input);
-      if (["http_request", "delivery_confirmed"].includes(row.event)) rows.push(row);
+      if (row.event === "openai_model_check") catalogue.push(row);
+      if (["http_request", "delivery_confirmed", "openai_failure", "mcp_execution_finished"].includes(row.event)) rows.push(row);
     }
   });
   t.mock.method(console, "error", (...args) => errors.push(String(args[0])));
@@ -121,10 +163,14 @@ test("reference buyers against loopback with isolated facilitator, page and mode
       const req = new Request(input, init);
       const body = req.body ? await req.text() : null;
       if (url.pathname === "/feedback") {
-        assert.equal(req.redirect, "error");
         assert.equal(req.headers.has("payment-signature"), false);
         assert.equal(req.headers.has("authorization"), false);
         const data = JSON.parse(body);
+        if (data.reason === "integration_error") {
+          feedback.push(data);
+          return Response.json({ accepted: true, reason: data.reason }, {status:202});
+        }
+        assert.equal(req.redirect, "error");
         assert.equal(deliveryInput.safeParse(data).success, true);
         posts.push(data);
         if (failReport) return new Response(null, { status: 503 });
@@ -152,8 +198,15 @@ test("reference buyers against loopback with isolated facilitator, page and mode
     }
     if (url.href === example) return new Response("<title>Example</title><main>" + "Warranty for twelve months. ".repeat(5) + "</main>",
       { headers: { "Content-Type": "text/html" } });
+    if (url.href === "https://api.openai.com/v1/models/test-model") {
+      assert.equal(init.method.toUpperCase(), "GET");
+      assert.equal(init.redirect, "error");
+      return Response.json({ object: "model", id: "test-model" });
+    }
     if (url.hostname === "api.openai.com" && url.pathname === "/v1/responses") {
       executions++;
+      if (failAi) return Response.json({error:{code:"invalid_api_key",message:"private-provider-details"}},
+        {status:401});
       const text = JSON.parse(init.body).max_output_tokens === 1800 ? JSON.stringify({
         decisao: "confirmado", condicoes: [{ condicao: "Warranty", estado: "confirmada",
           prova: "Warranty for twelve months", explicacao: "Shown" }], resumo: "Yes",
@@ -172,6 +225,9 @@ test("reference buyers against loopback with isolated facilitator, page and mode
     body: JSON.stringify(data),
   });
   assert.equal((await confirm(receipt)).status, 409);
+  assert.deepEqual(catalogue.map(r => [r.category, r.httpStatus]), [["model_visible", 200]]);
+  assert.equal(executions, 0);
+  assert.equal(payments, 0);
   assert.equal((await confirm({ ...receipt, prompt: "private" })).status, 400);
   const fixtures = [
     ["mcp-buyer", ["consultar_ia", "Sample"]],
@@ -189,7 +245,7 @@ test("reference buyers against loopback with isolated facilitator, page and mode
       assert.deepEqual(errors, []);
       assert.equal(posts.length, before + 1);
       const report = posts.at(-1);
-      const original = rows.find(row => row.requestId === report.responseRequestId);
+      const original = rows.find(row => row.event === "http_request" && row.requestId === report.responseRequestId);
       assert.equal(original.deliveryConfirmationRequested, true);
       assert.equal(original.deliveryOutcome, "response_finished");
       assert.equal(original.mcpSettlementSucceeded ?? original.paymentSettlementSucceeded, true);
@@ -220,5 +276,36 @@ test("reference buyers against loopback with isolated facilitator, page and mode
     assert.deepEqual(errors, []);
     assert.deepEqual(blocked, []);
     assert.equal(process.exitCode, exit);
+  });
+  await t.test("verified payment plus provider rejection has no settlement or delivery, and reports execution", async () => {
+    failReport = false;
+    failAi = true;
+    const count = payments, confirmations = posts.length;
+    for (const [file,args] of fixtures) {
+      process.argv = ["node",file,...args];
+      await import("../dist/" + file + ".js?failure=" + randomUUID());
+      const mcp = file === "mcp-buyer";
+      const error = rows.findLast(row => row.event === "openai_failure");
+      assert.equal(error.category, "ai_authentication");
+      assert.equal(error.httpStatus, 401);
+      const row = rows.find(r => r.event === "http_request" && r.requestId === error.requestId);
+      assert.equal(mcp ? row.mcpPaymentVerified : row.paymentVerified, true);
+      assert.equal(mcp ? row.mcpExecutionSucceeded : row.executionSucceeded, false);
+      assert.equal(mcp ? row.mcpExecutionErrorCategory : row.executionErrorCategory, "ai_authentication");
+      if (mcp) {
+        assert.equal(row.mcpPaymentOutcome, "execution_failed");
+        assert.equal(row.mcpSettlementAttempted, false);
+        assert.equal(feedback.at(-1)?.stage, "execution");
+      } else {
+        assert.equal(row.status, 502);
+      }
+      process.exitCode = exit;
+    }
+    assert.equal(payments, count);
+    assert.equal(posts.length, confirmations);
+    assert.equal(feedback.filter(r=>r.stage==="execution").length, 5);
+    assert.equal(rows.filter(r=>r.event==="openai_failure").length,5);
+    assert.doesNotMatch(JSON.stringify([observedOutput,feedback,errors]), /private-provider-details/);
+    assert.deepEqual(blocked, []);
   });
 });
