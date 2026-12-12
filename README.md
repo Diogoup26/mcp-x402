@@ -545,6 +545,18 @@ correlation. Railway's `X-Railway-Request-Id`, edge POP, and request-start time
 are also recorded, while client source fingerprints use Railway's stable
 `X-Real-IP` value and remain pseudonymized with `OBSERVABILITY_SALT`.
 
+For provider errors, `openai_failure` records a closed category, HTTP status
+when available, operation and internal request ID. The same issue may appear
+on the execution and request events. Count each request once. An
+`[execution_failed]` response tells the reference MCP client which step
+failed. Verify settlement separately before any retry.
+
+On each Railway production start, a single read-only model metadata request
+emits `openai_model_check`. Catalogue access does not establish permission to
+generate text or available credit. This check never invokes a tool, signs
+a payment or requests a generation. Never infer a zero balance from HTTP 429
+alone or record provider error bodies, prompts or credentials.
+
 ## Deployment
 
 The `main` branch is connected to Railway. Every successful push triggers a new deployment. Railway uses:

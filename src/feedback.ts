@@ -184,6 +184,8 @@ export function shouldStopBeforePayment(feedback: FeedbackOptions): boolean {
 export async function sendFeedback(input: FeedbackRequest): Promise<void> {
   const response = await fetch(`${input.serviceOrigin}/feedback`, {
     method: "POST",
+    redirect: "error",
+    credentials: "omit",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",

@@ -254,6 +254,8 @@ async function main(): Promise<void> {
     currentStage = "payment";
     const result = await client.callTool(tool, toolArguments);
     const paymentSettled = result.paymentResponse?.success === true;
+    const executionFailed = result.isError && result.content.some(item =>
+      item.type === "text" && typeof item.text === "string" && item.text.startsWith("[execution_failed] "));
 
     console.log(
       "PAGAMENTO MCP:",
@@ -276,7 +278,7 @@ async function main(): Promise<void> {
       await sendConfiguredFeedback(
         getEffectiveFeedbackStage(feedback) ?? "delivery",
       );
-    } else if (result.isError && paymentSettled) {
+    } else if (result.isError && (paymentSettled || executionFailed)) {
       const sent = await trySendAutomaticIntegrationFeedback({
         serviceOrigin: SERVICE_ORIGIN,
         journeyId: JOURNEY_ID,
