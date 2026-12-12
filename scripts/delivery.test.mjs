@@ -47,6 +47,36 @@ test("catalogue check only requests metadata once and never requires a response 
     {category:"ai_authentication",httpStatus:401});
 });
 
+test("a model 404 gets a single read-only comparison, never a private catalogue dump or generation", async () => {
+  let lookups = 0, lists = 0;
+  const models = {
+    async retrieve() { lookups++; throw {status:404, requestID:"private", message:"private"}; },
+    async list(options) {
+      lists++;
+      assert.equal(options.maxRetries, 0);
+      assert.equal(options.fetchOptions.redirect, "error");
+      return { data: ["private", "gpt-4o-mini", "gpt-6-luna-2026-10-10"].map(id => ({id})) };
+    },
+  };
+  const result = await inspectModel(() => ({ models }), "gpt-6-luna");
+  assert.equal(lookups, 1);
+  assert.equal(lists, 1);
+  assert.equal(result.catalogue, "readable");
+  assert.equal(result.requestIdPresent, true);
+  assert.equal(result.configuredListed, false);
+  assert.equal(result.datedLuna, true);
+  assert.equal(result.mini4o, true);
+  assert.doesNotMatch(JSON.stringify(result), /private|2026-10-10/);
+  models.list = async () => { throw {status:403, message:"private"}; };
+  const denied = await inspectModel(() => ({ models }), "gpt-6-luna");
+  assert.equal(denied.httpStatus, 404);
+  assert.equal(denied.catalogue, "ai_permission");
+  assert.equal(denied.catalogueStatus, 403);
+  assert.equal("configuredListed" in denied, false);
+  models.list = async () => ({ data: [{owner: "private"}] });
+  assert.equal((await inspectModel(() => ({ models }), "gpt-6-luna")).catalogue, "invalid_list");
+});
+
 const origin = "https://seller.example", network = "eip155:8453";
 const example = "https://example.com/";
 const journeyId = "fixture-" + randomUUID();
