@@ -7,7 +7,8 @@ import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { createCdpFacilitatorClient } from "@coinbase/cdp-sdk/x402";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
-import { paymentMiddleware, x402ResourceServer } from "@x402/express";
+import { paymentMiddleware } from "@x402/express";
+import { createPaymentServer } from "./bazaar-forwarding.js";
 import {
   createPaymentWrapper,
   type PaymentWrappedHandler,
@@ -1038,8 +1039,26 @@ ${page.text}`,
 }
 
 
+const analyzeMetadata = {
+  description:
+    "Payment required. Send a valid JSON body. After HTTP 402, read payment-required, authorize the stated USDC payment on Base, then repeat the identical POST request. Returns summary, facts, risks and recommended actions.",
+  mimeType: "application/json",
+  serviceName: SERVICE_NAME,
+  tags: ["web-analysis", "evidence", "source-bounded", "agent-safety"],
+};
+const verifyMetadata = {
+  description:
+    "Evidence-backed pre-purchase verification for offer and warranty terms, seller identity or authorization, and policy compliance. Send a valid JSON body with url and 1 to 10 conditions. Returns a decision per condition, textual evidence when available, verificationId and SHA-256 page hash.",
+  mimeType: "application/json",
+  serviceName: SERVICE_NAME,
+  tags: [...VERIFICATION_DISCOVERY_TAGS],
+  iconUrl: SERVICE_ICON_URL,
+};
 const facilitatorClient = createCdpFacilitatorClient();
-const paymentServer = new x402ResourceServer(facilitatorClient).register(
+const paymentServer = createPaymentServer(facilitatorClient, {
+  "/analyze": { url: `${PUBLIC_SERVICE_URL}/analyze`, ...analyzeMetadata },
+  "/verify-conditions": { url: `${PUBLIC_SERVICE_URL}/verify-conditions`, ...verifyMetadata },
+}).register(
   X402_NETWORK,
   new ExactEvmScheme(),
 );
@@ -2240,11 +2259,7 @@ const requireAnalyzePayment = paymentMiddleware(
         network: X402_NETWORK,
         payTo: PAY_TO,
       },
-      description:
-        "Payment required. Send a valid JSON body. After HTTP 402, read payment-required, authorize the stated USDC payment on Base, then repeat the identical POST request. Returns summary, facts, risks and recommended actions.",
-      mimeType: "application/json",
-      serviceName: SERVICE_NAME,
-      tags: ["web-analysis", "evidence", "source-bounded", "agent-safety"],
+      ...analyzeMetadata,
       extensions: {
         ...declareDiscoveryExtension({
           bodyType: 'json',
@@ -2284,12 +2299,7 @@ const requireVerifyConditionsPayment = paymentMiddleware(
         network: X402_NETWORK,
         payTo: PAY_TO,
       },
-      description:
-            "Evidence-backed pre-purchase verification for offer and warranty terms, seller identity or authorization, and policy compliance. Send a valid JSON body with url and 1 to 10 conditions. Returns a decision per condition, textual evidence when available, verificationId and SHA-256 page hash.",
-      mimeType: "application/json",
-      serviceName: SERVICE_NAME,
-      tags: [...VERIFICATION_DISCOVERY_TAGS],
-      iconUrl: SERVICE_ICON_URL,
+      ...verifyMetadata,
       extensions: {
         ...declareDiscoveryExtension({
           bodyType: "json",
