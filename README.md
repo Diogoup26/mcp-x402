@@ -351,9 +351,21 @@ counts price requests after a preview or invalid arguments, including repeats.
 `summary.mcp.rest` tracks the REST payment stages alongside the MCP counts.
 `paidResponsesFinished` requires submission, verification, successful execution,
 positive settlement and a finished 2xx response on a single application request.
-The historical `completedPurchases` field is now null. The server cannot prove
-client receipt or commercial independence from these events. A completed
-server response and a client-confirmed purchase are separate measures.
+The historical `completedPurchases` field stays null. Neither a server response
+nor a voluntary client acknowledgement establishes a commercial sale.
+
+Include `delivery_confirmed` events and the `deliveryConfirmationRequested`
+flag in the ten-minute margins. Within one analysis run, replace the event's
+`paidRequestId` and the matching paid response's `requestId` with the same
+ephemeral label. Keep the report's own request label distinct. Retain only
+aggregates. An opted-in, finished paid request increments `confirmationRequested`.
+The first matching report within ten minutes increments `clientConfirmed` in
+the report's time window. `receiptFollowUp` classifies that same delivery in
+the response's window as confirmed, pending, untraceable or without an observed
+confirmation. Do not add these two views. A missing report leaves receipt
+unknown. Unmatched or conflicting reports raise `check_delivery_pairing`.
+MCP traffic and tool counts and REST traffic and endpoint counts use the
+original paid response for attribution.
 
 
 ## Ready-to-Run x402 Buyer

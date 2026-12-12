@@ -1,4 +1,4 @@
-import { countPayment, isOk, isRest, paidTools, paymentCounts } from "./railway-record.mjs";
+import { countPayment, isOk, isRest, paidResponseFinished, paidTools, paymentCounts } from "./railway-record.mjs";
 
 const TEN_MINUTES = 600_000;
 const ARGUMENT_ISSUES = new Set(["invalid_preview", "missing_tool", "unadvertised_tool",
@@ -85,6 +85,42 @@ function trafficCounts() {
 
 // Application requests are authoritative for counts. Compare SDK events
 // independently as a completeness check. Do not add them to request totals.
+const trafficPayments = () => ({
+  ownTest: paymentCounts(), automation: paymentCounts(), unclassified: paymentCounts(),
+});
+
+function paymentGroups(counts, r) {
+  const group = traffic(r);
+  return isRest(r)
+    ? [counts.rest, counts.rest.byTraffic[group], counts.rest.byEndpoint[r.path]]
+    : [counts, counts.byTraffic[group], counts.byTool[r.mcpToolName]];
+}
+
+// Count acknowledgements by arrival time and follow up paid responses by
+// their own window. Never link an acknowledgement by journey or fingerprint.
+function reconcileReceipts(paid, reports, counts, through) {
+  for (const { r, time, inWindow } of reports) {
+    const response = typeof r.paidRequestId === "string" && paid.get(r.paidRequestId);
+    if (!response || !r.requestId || r.requestId === r.paidRequestId ||
+        time < response.time || time >= response.time + TEN_MINUTES) {
+      if (inWindow) counts.coverage.unmatchedReceipts++;
+      continue;
+    }
+    if (response.confirmed) {
+      if (inWindow) counts.coverage.duplicateReceipts++;
+      continue;
+    }
+    response.confirmed = true;
+    if (inWindow) for (const group of response.groups) group.clientConfirmed++;
+  }
+  for (const response of paid.values()) {
+    if (!response.inWindow) continue;
+    const stage = response.confirmed ? "confirmed"
+      : through < response.time + TEN_MINUTES ? "pending" : "noObservedConfirmation";
+    for (const group of response.groups) group.receiptFollowUp[stage]++;
+  }
+}
+
 export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, observedThrough = null) {
   const counts = {
     listings: 0, rejectedListings: 0, versionRejections: 0,
@@ -98,14 +134,17 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
     missingMethodHeaderOnModernRequests: 0, missingHandlerFlag: 0,
     quotesAfter: { previewReached: 0, previewNotReached: 0, invalidArgumentsSameTool: 0 },
     abortedBeforeFinish: 0, malformedJson: 0,
-    rest: { quotes: 0, abortedBeforeFinish: 0, ...paymentCounts() },
+    rest: { quotes: 0, abortedBeforeFinish: 0, ...paymentCounts(), byTraffic: trafficPayments(),
+      byEndpoint: { "/analyze": paymentCounts(), "/verify-conditions": paymentCounts() } },
     coverage: { mcpRequests: 0, postMissingMethod: 0, postMissingRpcField: 0, duplicateEvents: 0,
+      unmatchedReceipts: 0, duplicateReceipts: 0, missingPaidRequestId: 0,
       missingChallengeFlag: 0, missingEnvelopeField: 0, lifecycleChallenges: 0,
       matchedChallengeIds: 0, challengeFlags: 0, challengeComparison: "unavailable" },
     clientReports: { mcp_output_schema: 0, mcp_version: 0, mcp_header_mismatch: 0 },
   };
   const seen = new Set(), lists = [], rejected = [], previews = [], quotes = [], submissions = [];
   const lifecycleIds = new Set(), flaggedIds = new Set();
+  const paid = new Map(), reports = [];
   const invalid = new Map([...paidTools].map(name => [name, []]));
   let lastTime = -Infinity;
   for (const r of [...rows].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))) {
@@ -120,6 +159,10 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
       continue;
     }
     if (id) seen.add(key);
+    if (r.event === "delivery_confirmed") {
+      reports.push({ r, time, inWindow });
+      continue;
+    }
     if (r.event !== "http_request") {
       if (!inWindow) continue;
       if (r.event === "conversion_feedback" && r.reason === "integration_error"
@@ -135,10 +178,19 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
       if (r.event === "request_parse_error" && r.path === "/mcp") counts.malformedJson++;
       continue;
     }
+    if (paidResponseFinished(r) && r.deliveryConfirmationRequested === true) {
+      const groups = paymentGroups(counts, r);
+      if (typeof r.requestId === "string" && r.requestId) {
+        paid.set(r.requestId, { time, inWindow, groups, confirmed: false });
+      } else if (inWindow) {
+        counts.coverage.missingPaidRequestId++;
+        for (const group of groups) group.receiptFollowUp.untraceable++;
+      }
+    }
     if (isRest(r) && inWindow) {
       if (r.paymentOutcome === "challenge_issued" && r.paymentSignaturePresent === false
           && r.status === 402) counts.rest.quotes++;
-      countPayment(counts.rest, r);
+      for (const group of paymentGroups(counts, r)) countPayment(group, r);
     }
     if (r.path !== "/mcp") continue;
     const entry = link(r, time);
@@ -235,6 +287,7 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
     }
     for (const item of [counts, group, byTool]) countPayment(item, r);
   }
+  reconcileReceipts(paid, reports, counts, observedThrough ?? lastTime + 1);
   followQuotes(quotes, submissions, observedThrough ?? lastTime + 1, counts);
   const c = counts.coverage;
   for (const id of lifecycleIds) if (flaggedIds.has(id)) c.matchedChallengeIds++;

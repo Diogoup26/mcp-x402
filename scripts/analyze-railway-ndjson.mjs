@@ -450,6 +450,7 @@ function archiveWarnings(mcp, files, appRequests) {
   if (c.postMissingRpcField) warnings.push("missing_rpc_field");
   if (c.missingChallengeFlag) warnings.push("missing_challenge_flag");
   if (mcp.missingHandlerFlag) warnings.push("missing_preview_handler_flag");
+  if (c.unmatchedReceipts || c.duplicateReceipts || c.missingPaidRequestId) warnings.push("check_delivery_pairing");
   if ((c.lifecycleChallenges || c.challengeFlags) && c.challengeComparison !== "aligned") {
     warnings.push("check_challenge_pairing");
   }
@@ -523,7 +524,7 @@ export async function analyzeFiles(filePaths, options = {}) {
       if (!isRailwayHttpRecord && record.event) {
         observedThrough = Math.max(observedThrough, timestampMs + 1);
         if (timestampMs >= sinceMs - 600_000 && timestampMs <= untilMs + 600_000 &&
-            (["conversion_feedback", "mcp_payment_challenge", "request_aborted",
+            (["conversion_feedback", "delivery_confirmed", "mcp_payment_challenge", "request_aborted",
               "request_parse_error"].includes(record.event) ||
             (record.event === "http_request" && ["/mcp", "/analyze", "/verify-conditions"].includes(record.path)))) {
           mcpRows.push({ ...record, timestamp, trafficCategory: classifyTraffic(record) });

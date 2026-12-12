@@ -446,6 +446,91 @@ test("REST execution, settlement and finish must coexist on a verified request",
   assert.equal(summary.paidResponseJourneys, 1);
 });
 
+const optedMcp = {
+  deliveryConfirmationRequested: true, deliveryOutcome: "response_finished",
+  mcpChallengeIssued: false, mcpPaymentPayloadPresent: true, mcpPaymentVerified: true,
+  mcpExecutionSucceeded: true, mcpSettlementSucceeded: true, mcpPaymentOutcome: "settled",
+  journeyIdSource: "client", journeyId: "private-journey",
+};
+function receipt(second, original, overrides = {}) {
+  return {
+    timestamp: instant(second), event: "delivery_confirmed",
+    requestId: "private-ack-" + second, paidRequestId: "private-" + original, ...overrides,
+  };
+}
+
+test("binds voluntary reports to per-request paid evidence and attributes them once", async () => {
+  const rows = [
+    receipt(5, 2), receipt(5, 2), receipt(8, 2),
+    request(2, { ...optedMcp, userAgent: "Diogo-Smoke/1.2.12" }),
+    request(1, { ...optedMcp, mcpToolName: "analisar_url", userAgent: "Smithery Indexer" }),
+    request(3, { path: "/verify-conditions", paymentSignaturePresent: true,
+      paymentVerified: true, executionSucceeded: true, paymentSettlementSucceeded: true,
+      paymentOutcome: "settled", deliveryOutcome: "response_finished",
+      deliveryConfirmationRequested: true, userAgent: "Diogo-REST-Verify/1.2.12" }),
+    { timestamp: instant(4), attributes: Object.entries(receipt(4, 3))
+      .map(([key, value]) => ({ key, value: JSON.stringify(value) })) },
+    { message: JSON.stringify(receipt(6, 1)) },
+  ];
+  const { summary, coverage } = await aggregate(rows);
+  const m = summary.mcp;
+  assert.equal(m.clientConfirmed, 2);
+  assert.equal(m.confirmationRequested, 2);
+  assert.equal(m.receiptFollowUp.confirmed, 2);
+  assert.equal(m.byTraffic.ownTest.clientConfirmed, 1);
+  assert.equal(m.byTraffic.automation.clientConfirmed, 1);
+  assert.equal(m.byTool.analisar_url.clientConfirmed, 1);
+  assert.equal(m.byTool.consultar_ia.clientConfirmed, 1);
+  assert.equal(m.rest.confirmationRequested, 1);
+  assert.equal(m.rest.clientConfirmed, 1);
+  assert.equal(m.rest.byEndpoint["/verify-conditions"].clientConfirmed, 1);
+  assert.equal(m.rest.byTraffic.unclassified.clientConfirmed, 1);
+  assert.equal(m.coverage.duplicateEvents, 1);
+  assert.equal(m.coverage.duplicateReceipts, 1);
+  assert.deepEqual(coverage.archiveWarnings, ["check_delivery_pairing"]);
+  assert.equal(summary.completedPurchases, null);
+});
+
+test("discounts unsigned, failed, unrequested, expired, missing and misordered reports", async () => {
+  const rows = [
+    request(0, { ...challenge, deliveryConfirmationRequested: true }), receipt(8, 0),
+    request(1, { ...optedMcp, mcpPaymentVerified: false }), receipt(9, 1),
+    request(2, { ...optedMcp, mcpSettlementSucceeded: false }), receipt(10, 2),
+    request(3, { ...optedMcp, deliveryConfirmationRequested: undefined }), receipt(11, 3),
+    request(4, optedMcp), receipt(604, 4),
+    request(5, optedMcp), receipt(1, 5), receipt(12, 5, { requestId: "private-5" }),
+    request(6, { ...optedMcp, requestId: undefined, railwayRequestId: "private-6" }),
+    receipt(13, 6), receipt(14, 7, { paidRequestId: null, journeyId: "private-journey" }),
+    request(30, optedMcp), receipt(15, 30, { requestId: undefined }),
+    request(31, { ...optedMcp, event: "conversion_feedback", reason: "delivery_received" }),
+    request(32, { path: "/feedback", status: 202 }),
+  ];
+  const { summary, coverage } = await aggregate(rows);
+  assert.equal(summary.mcp.clientConfirmed, 0);
+  assert.equal(summary.mcp.rest.clientConfirmed, 0);
+  assert.equal(summary.mcp.coverage.unmatchedReceipts, 10);
+  assert.equal(summary.mcp.coverage.missingPaidRequestId, 1);
+  assert.equal(summary.mcp.confirmationRequested, 4);
+  assert.deepEqual(summary.mcp.receiptFollowUp,
+    { confirmed: 0, pending: 2, noObservedConfirmation: 1, untraceable: 1 });
+  assert.ok(coverage.archiveWarnings.includes("check_delivery_pairing"));
+  assert.equal(summary.completedPurchases, null);
+});
+
+test("uses a ten-minute margin but counts an acknowledgement in exactly one reporting window", async () => {
+  const rows = [request(0, optedMcp), receipt(599, 0), request(600, optedMcp), receipt(600, 600)];
+  const left = (await aggregate(rows, { since: instant(0), until: instant(599) })).summary.mcp;
+  const right = (await aggregate(rows, { since: instant(599), until: instant(601) })).summary.mcp;
+  assert.equal(left.clientConfirmed, 0);
+  assert.equal(left.receiptFollowUp.confirmed, 1);
+  assert.equal(right.clientConfirmed, 2);
+  assert.equal(right.receiptFollowUp.confirmed, 1);
+  assert.equal(right.coverage.unmatchedReceipts, 0);
+  const pending = (await aggregate(rows.slice(0, 1))).summary.mcp;
+  assert.equal(pending.receiptFollowUp.pending, 1);
+  assert.equal(pending.receiptFollowUp.noObservedConfirmation, 0);
+});
+
 test("ignores free-text claims and follows the last observed stage after recovery", async () => {
   const file = join(await mkdtemp(join(tmpdir(), "mcp-")), "recovery.ndjson");
   const rows = [

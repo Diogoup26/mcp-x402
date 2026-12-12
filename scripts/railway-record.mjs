@@ -60,6 +60,8 @@ export function paymentCounts() {
     submitted: 0, verificationFailed: 0, verified: 0, executionFailed: 0,
     executionSucceeded: 0, settlementFailed: 0, settled: 0,
     successfulExecutionWithoutConfirmedSettlement: 0, paidResponsesFinished: 0,
+    confirmationRequested: 0, clientConfirmed: 0,
+    receiptFollowUp: { confirmed: 0, pending: 0, noObservedConfirmation: 0, untraceable: 0 },
   };
 }
 
@@ -76,5 +78,8 @@ export function countPayment(counts, r) {
   if (outcome === "settlement_failed" || settlement === false) counts.settlementFailed++;
   if (settlement === true) counts.settled++;
   if (executed === true && settlement !== true) counts.successfulExecutionWithoutConfirmedSettlement++;
-  if (paidResponseFinished(r)) counts.paidResponsesFinished++;
+  if (paidResponseFinished(r)) {
+    counts.paidResponsesFinished++;
+    if (r.deliveryConfirmationRequested === true) counts.confirmationRequested++;
+  }
 }
