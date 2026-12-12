@@ -16,6 +16,7 @@ import {
 import { declareDiscoveryExtension } from '@x402/extensions/bazaar';
 import { load } from "cheerio";
 import OpenAI from "openai";
+import { DEFAULT_OPENAI_MODEL, estimateModelCostUsd } from "./openai-model.js";
 import * as z from "zod/v4";
 import helmet from "helmet";
 import type { ErrorRequestHandler } from "express";
@@ -53,7 +54,7 @@ import {
 
 const PORT = Number(process.env.PORT ?? 3000);
 const HOST = process.env.HOST ?? "0.0.0.0";
-const OPENAI_MODEL = process.env.OPENAI_MODEL ?? "gpt-5-mini";
+const OPENAI_MODEL = process.env.OPENAI_MODEL ?? DEFAULT_OPENAI_MODEL;
 const RAILWAY_PUBLIC_DOMAIN = process.env.RAILWAY_PUBLIC_DOMAIN
   ?.trim()
   .replace(/^https?:\/\//, "")
@@ -722,23 +723,17 @@ async function askOpenAI(
     input: prompt,
   });
 
-    const usage = response.usage;
+  const usage = response.usage;
   const inputTokens = usage?.input_tokens ?? 0;
   const cachedInputTokens =
     usage?.input_tokens_details?.cached_tokens ?? 0;
   const outputTokens = usage?.output_tokens ?? 0;
   const reasoningTokens =
     usage?.output_tokens_details?.reasoning_tokens ?? 0;
-  const uncachedInputTokens = Math.max(
-    0,
-    inputTokens - cachedInputTokens,
-  );
-
-  const estimatedOpenAiCostUsd =
-    (uncachedInputTokens * 0.25 +
-      cachedInputTokens * 0.025 +
-      outputTokens * 2) /
-    1_000_000;
+  const cacheWriteTokens = usage?.input_tokens_details?.cache_write_tokens ?? 0;
+  const estimatedOpenAiCostUsd = usage ? estimateModelCostUsd(
+    OPENAI_MODEL, inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens,
+  ) : null;
   const trace = requestContext.getStore();
 
   console.log(
@@ -760,13 +755,12 @@ async function askOpenAI(
       model: OPENAI_MODEL,
       inputTokens,
       cachedInputTokens,
+      cacheWriteTokens,
       outputTokens,
       reasoningTokens,
       totalTokens:
         usage?.total_tokens ?? inputTokens + outputTokens,
-      estimatedOpenAiCostUsd: Number(
-        estimatedOpenAiCostUsd.toFixed(8),
-      ),
+      estimatedOpenAiCostUsd,
     }),
   );
 

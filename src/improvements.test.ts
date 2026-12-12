@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { DEFAULT_OPENAI_MODEL, estimateModelCostUsd } from "./openai-model.js";
 import {
   getHttpPaymentContinuation,
   getMcpPaymentContinuation,
@@ -20,6 +21,13 @@ import {
   VERIFICATION_PREVIEW_CASES,
   VERIFICATION_USE_CASES,
 } from "./tool-metadata.js";
+
+test("uses a supported Responses default and separates cache reads and writes", () => {
+  assert.equal(DEFAULT_OPENAI_MODEL, "gpt-6-luna");
+  assert.equal(estimateModelCostUsd(DEFAULT_OPENAI_MODEL, 4000, 1000, 1000, 1000), 0.000835);
+  assert.equal(estimateModelCostUsd(DEFAULT_OPENAI_MODEL, 1, 0, 1, 0), 0.000000125);
+  assert.equal(estimateModelCostUsd("custom", 4000, 1000, 1000, 1000), null);
+});
 
 const validDiagnostic: McpPrePaymentDiagnostic = {
   httpMethod: "POST",

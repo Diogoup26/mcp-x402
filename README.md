@@ -222,7 +222,7 @@ This is designed for agents that need an evidence-based decision before taking t
 | Variable | Required | Description |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | Yes | OpenAI project API key. |
-| `OPENAI_MODEL` | No | OpenAI model. Defaults to `gpt-5-mini`. |
+| `OPENAI_MODEL` | No | Responses API model. Defaults to `gpt-6-luna`. For other models the internal USD estimate is null. |
 | `HOST` | No | Listening host. Defaults to `0.0.0.0`. |
 | `PORT` | No | Listening port. Defaults to `3000`. |
 | `RAILWAY_PUBLIC_DOMAIN` | Railway | Automatically supplied by Railway. |
