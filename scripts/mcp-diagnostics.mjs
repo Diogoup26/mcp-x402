@@ -1,6 +1,10 @@
-import { countPayment, isOk, isRest, paidResponseFinished, paidTools, paymentCounts } from "./railway-record.mjs";
+import { aiFailures, countPayment, isOk, isRest, paidResponseFinished, paidTools, paymentCounts } from "./railway-record.mjs";
 
 const TEN_MINUTES = 600_000;
+const CHECKS = new Set([...aiFailures, "model_visible", "model_unconfirmed"]);
+const CATALOGUE = new Set([...aiFailures, "empty", "readable", "invalid_list"]);
+const STAGES = new Set(["discovery", "preflight", "payment", "execution", "delivery"]);
+const HTTP_ERRORS = new Set([400, 401, 403, 404, 408, 409, 422, 429, 500, 502, 503, 504]);
 const ARGUMENT_ISSUES = new Set(["invalid_preview", "missing_tool", "unadvertised_tool",
   "missing_or_invalid_object", "invalid_prompt", "missing_url", "missing_conditions",
   "invalid_argument_value"]);
@@ -141,6 +145,9 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
       missingChallengeFlag: 0, missingEnvelopeField: 0, lifecycleChallenges: 0,
       matchedChallengeIds: 0, challengeFlags: 0, challengeComparison: "unavailable" },
     clientReports: { mcp_output_schema: 0, mcp_version: 0, mcp_header_mismatch: 0 },
+    clientErrorStages: {},
+    provider: { failureEvents: {}, failureHttpStatus: {}, modelChecks: {}, catalogue: {},
+      configuredListed: 0, configuredMissing: 0 },
   };
   const seen = new Set(), lists = [], rejected = [], previews = [], quotes = [], submissions = [];
   const lifecycleIds = new Set(), flaggedIds = new Set();
@@ -152,7 +159,7 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
     if (!Number.isFinite(time) || time < sinceMs - TEN_MINUTES || time > untilMs + TEN_MINUTES) continue;
     lastTime = Math.max(lastTime, time);
     const inWindow = time >= sinceMs && time < untilMs;
-    const id = r.requestId || r.railwayRequestId;
+    const id = r.requestId || r.railwayRequestId || (r.event === "openai_model_check" && r.timestamp);
     const key = r.event + ":" + id;
     if (id && seen.has(key)) {
       if (inWindow) counts.coverage.duplicateEvents++;
@@ -165,6 +172,21 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
     }
     if (r.event !== "http_request") {
       if (!inWindow) continue;
+      if (r.event === "openai_failure") {
+        bump(counts.provider.failureEvents, r.category, aiFailures);
+        bump(counts.provider.failureHttpStatus, r.httpStatus, HTTP_ERRORS);
+      }
+      if (r.event === "openai_model_check") {
+        bump(counts.provider.modelChecks, r.category, CHECKS);
+        if (r.catalogue != null) bump(counts.provider.catalogue, r.catalogue, CATALOGUE);
+        if (["readable", "empty"].includes(r.catalogue)) {
+          if (r.configuredListed === false) counts.provider.configuredMissing++;
+          if (r.configuredListed === true) counts.provider.configuredListed++;
+        }
+      }
+      if (r.event === "conversion_feedback" && r.reason === "integration_error") {
+        bump(counts.clientErrorStages, r.stage, STAGES);
+      }
       if (r.event === "conversion_feedback" && r.reason === "integration_error"
           && typeof r.diagnostic === "string" && Object.hasOwn(counts.clientReports, r.diagnostic)) {
         counts.clientReports[r.diagnostic]++;

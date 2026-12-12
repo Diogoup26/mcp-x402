@@ -349,6 +349,12 @@ Absence of an observed submission cannot establish the reason. `quotesAfter`
 counts price requests after a preview or invalid arguments, including repeats.
 
 `summary.mcp.rest` tracks the REST payment stages alongside the MCP counts.
+`executionFailureCategories` splits failed application requests by their
+recorded reason. Missing historical reasons remain unknown. `summary.mcp.provider`
+separates provider failure events and model access checks for both transports.
+These are diagnostic views and must never be added to request or purchase counts.
+`clientErrorStages` describes what clients reported and may differ from the
+verified server lifecycle. A catalogue check cannot establish available credit.
 `paidResponsesFinished` requires submission, verification, successful execution,
 positive settlement and a finished 2xx response on a single application request.
 The historical `completedPurchases` field stays null. Neither a server response

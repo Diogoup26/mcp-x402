@@ -420,6 +420,52 @@ test("distinguishes preview use, invalid arguments and technical recovery from a
   assert.equal(m.paidResponsesFinished, 0);
 });
 
+test("provider status never invents a client request, error journey or confirmed sale", async () => {
+  const check = {event:"openai_model_check", timestamp:instant(2), httpStatus:404,
+    category:"ai_not_found", catalogue:"empty", configuredListed:false};
+  const failure = {event:"openai_failure", timestamp:instant(3), httpStatus:404,
+    requestId:"private-4", category:"ai_model_unavailable"};
+  const call = request(4, {mcpPaymentPayloadPresent:true, mcpPaymentVerified:true,
+    mcpExecutionSucceeded:false, mcpPaymentOutcome:"execution_failed",
+    mcpExecutionErrorCategory:"ai_model_unavailable", userAgent:"Diogo-Smoke/1"});
+  const feedback = {event:"conversion_feedback", timestamp:instant(5), reason:"integration_error",
+    stage:"payment", requestId:"private-report"};
+  const base = (await aggregate([call, feedback])).summary;
+  const report = await aggregate([check, check, failure, failure, call, feedback]);
+  const m = report.summary.mcp;
+  assert.equal(report.coverage.applicationRequestLines, 1);
+  assert.deepEqual(report.summary.requests, base.requests);
+  assert.equal(report.summary.requests.total, 1);
+  assert.equal(m.byTraffic.ownTest.executionFailed, 1);
+  assert.deepEqual(m.executionFailureCategories, {ai_model_unavailable:1});
+  assert.equal(m.settled, 0);
+  assert.equal(m.paidResponsesFinished, 0);
+  assert.equal(m.verificationFailed, 0);
+  assert.deepEqual(m.clientErrorStages, {payment:1});
+  assert.deepEqual(m.provider, {failureEvents:{ai_model_unavailable:1}, failureHttpStatus:{404:1},
+    modelChecks:{ai_not_found:1}, catalogue:{empty:1}, configuredListed:0, configuredMissing:1});
+});
+
+test("historical execution failures remain unattributed and catalogue checks respect the window", async () => {
+  const m = (await aggregate([
+    request(0, {event:"openai_model_check", category:"model_visible"}),
+    request(1, {mcpExecutionSucceeded:false, mcpPaymentVerified:true}),
+    request(2, {path:"/analyze", executionSucceeded:false, executionErrorCategory:"private-mistake"}),
+    request(3, {path:"/analyze", executionSucceeded:false, executionErrorCategory:"ai_quota"}),
+    request(4, {event:"openai_model_check", category:"ai_not_found", catalogue:"ai_permission"}),
+    request(5, {event:"openai_failure", httpStatus:429, category:"private-secret"}),
+    request(6, {event:"conversion_feedback", reason:"integration_error", stage:"execution"}),
+    request(7, {event:"openai_model_check", category:"model_visible"}),
+  ], {since:instant(1), until:instant(7)})).summary.mcp;
+  assert.deepEqual(m.executionFailureCategories, {unknown:1});
+  assert.deepEqual(m.rest.executionFailureCategories, {other:1, ai_quota:1});
+  assert.deepEqual(m.rest.byEndpoint["/analyze"].executionFailureCategories, {other:1, ai_quota:1});
+  assert.deepEqual(m.provider.modelChecks, {ai_not_found:1});
+  assert.deepEqual(m.provider.failureEvents, {other:1});
+  assert.equal(m.provider.configuredMissing, 0);
+  assert.deepEqual(m.clientErrorStages, {execution:1});
+});
+
 test("REST execution, settlement and finish must coexist on a verified request", async () => {
   const base = { path: "/verify-conditions", paymentSignaturePresent: true, paymentVerified: true,
     paymentOutcome: "settled", paymentSettlementSucceeded: true, executionSucceeded: true,

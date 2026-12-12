@@ -55,10 +55,19 @@ export function paidResponseFinished(r) {
     && r.paymentOutcome === "settled";
 }
 
+export const aiFailures = new Set([
+  "ai_no_credit", "ai_quota", "ai_spend_limit", "ai_usage_limit", "ai_model_unavailable",
+  "ai_authentication", "ai_rate_limit", "ai_input_rejected", "ai_context_length", "ai_permission",
+  "ai_upstream", "ai_not_found", "ai_limit_unspecified", "ai_timeout", "ai_request_error",
+  "ai_connection", "ai_unclassified", "ai_output_limit", "ai_filtered", "ai_empty_output", "ai_key_missing",
+]);
+const executionFailures = new Set([...aiFailures, "timeout", "dns_failure", "target_blocked",
+  "download_limit", "provider_failure", "upstream_http_failure", "unknown_failure"]);
+
 export function paymentCounts() {
   return {
     submitted: 0, verificationFailed: 0, verified: 0, executionFailed: 0,
-    executionSucceeded: 0, settlementFailed: 0, settled: 0,
+    executionSucceeded: 0, executionFailureCategories: {}, settlementFailed: 0, settled: 0,
     successfulExecutionWithoutConfirmedSettlement: 0, paidResponsesFinished: 0,
     confirmationRequested: 0, clientConfirmed: 0,
     receiptFollowUp: { confirmed: 0, pending: 0, noObservedConfirmation: 0, untraceable: 0 },
@@ -73,7 +82,13 @@ export function countPayment(counts, r) {
   if ((mcp ? r.mcpPaymentPayloadPresent : r.paymentSignaturePresent) === true) counts.submitted++;
   if (outcome === "verification_failed") counts.verificationFailed++;
   if ((mcp ? r.mcpPaymentVerified : r.paymentVerified) === true) counts.verified++;
-  if (executed === false) counts.executionFailed++;
+  if (executed === false) {
+    counts.executionFailed++;
+    const raw = mcp ? r.mcpExecutionErrorCategory : r.executionErrorCategory;
+    const key = executionFailures.has(raw) ? raw : raw == null ? "unknown" : "other";
+    const categories = counts.executionFailureCategories;
+    categories[key] = (categories[key] ?? 0) + 1;
+  }
   if (executed === true) counts.executionSucceeded++;
   if (outcome === "settlement_failed" || settlement === false) counts.settlementFailed++;
   if (settlement === true) counts.settled++;

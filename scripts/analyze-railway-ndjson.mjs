@@ -520,11 +520,13 @@ export async function analyzeFiles(filePaths, options = {}) {
       if (!stats.lastTimestamp || Date.parse(timestamp) > Date.parse(stats.lastTimestamp)) stats.lastTimestamp = timestamp;
 
       const timestampMs = Date.parse(timestamp);
-      const isRailwayHttpRecord = hasTopLevelKey(record, ["httpStatus", "clientUa", "edgeRegion"]);
+      // These carry the provider's HTTP status. They are never ingress requests.
+      const providerEvent = record.event === "openai_model_check" || record.event === "openai_failure";
+      const isRailwayHttpRecord = !providerEvent && hasTopLevelKey(record, ["httpStatus", "clientUa", "edgeRegion"]);
       if (!isRailwayHttpRecord && record.event) {
         observedThrough = Math.max(observedThrough, timestampMs + 1);
         if (timestampMs >= sinceMs - 600_000 && timestampMs <= untilMs + 600_000 &&
-            (["conversion_feedback", "delivery_confirmed", "mcp_payment_challenge", "request_aborted",
+            (providerEvent || ["conversion_feedback", "delivery_confirmed", "mcp_payment_challenge", "request_aborted",
               "request_parse_error"].includes(record.event) ||
             (record.event === "http_request" && ["/mcp", "/analyze", "/verify-conditions"].includes(record.path)))) {
           mcpRows.push({ ...record, timestamp, trafficCategory: classifyTraffic(record) });
@@ -543,6 +545,7 @@ export async function analyzeFiles(filePaths, options = {}) {
       if (!isRailwayHttpRecord && record.event === "http_request") appRequests++;
       if (!stats.analyzedFirstTimestamp || timestampMs < Date.parse(stats.analyzedFirstTimestamp)) stats.analyzedFirstTimestamp = timestamp;
       if (!stats.analyzedLastTimestamp || timestampMs > Date.parse(stats.analyzedLastTimestamp)) stats.analyzedLastTimestamp = timestamp;
+      if (providerEvent) continue;
       events.push({
         file: filePath,
         line: index + 1,
