@@ -9,6 +9,8 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv
 import { createx402MCPClient } from "@x402/mcp";
 import { z } from "zod";
 import { paidToolOutput } from "../dist/mcp-paid-output.js";
+import { conversionFeedbackInput, mcpClientDiagnostic } from "../dist/feedback.js";
+import { mcpArgumentIssue, mcpEnvelopeKind } from "../dist/mcp-observability.js";
 import { BAZAAR_TOOL_EXAMPLES } from "../dist/tool-metadata.js";
 
 const info = { name: "local-discovery-test", version: "1.0.0" };
@@ -103,9 +105,24 @@ test("discovery before payment on the actual MCP handler", { timeout: 20000 }, a
     assert.equal(mixed.error.code, -32022);
     assert.ok(mixed.error.data.supported.includes(modern));
     assert.equal((await list(modern, legacy)).error.code, -32020);
-    for (const response of [await list(legacy), await list(modern, modern)]) {
+    const requests = [
+      [legacy, undefined, "http://json-schema.org/draft-07/schema#"],
+      ["2025-11-25", undefined, "https://json-schema.org/draft/2020-12/schema"],
+      [modern, modern, "https://json-schema.org/draft/2020-12/schema"],
+      ["2025-03-26", undefined, "http://json-schema.org/draft-07/schema#"],
+    ];
+    const responses = await Promise.all(requests.map(([v, meta]) => list(v, meta)));
+    for (const [index, response] of responses.entries()) {
       assert.equal(response.status, 200);
       assert.equal(response.result.tools.length, 4);
+      for (const tool of response.result.tools) {
+        assert.equal(tool.inputSchema.$schema, requests[index][2]);
+        assert.equal(tool.outputSchema.$schema, requests[index][2]);
+        const validate = new AjvJsonSchemaValidator().getValidator(tool.outputSchema);
+        const example = BAZAAR_TOOL_EXAMPLES[tool.name]?.output ?? preview.structuredContent;
+        assert.equal(validate(example).valid, true);
+        assert.equal(validate({}).valid, false);
+      }
     }
   });
 
@@ -137,6 +154,32 @@ test("discovery before payment on the actual MCP handler", { timeout: 20000 }, a
       assert.equal(validate({ ...challenge, ...output }).valid, false);
     });
   }
+});
+
+test("protocol and client diagnostics have a fixed vocabulary and omit inputs", () => {
+  const key = "io.modelcontextprotocol/protocolVersion";
+  const old = "2025-06-18", modern = "2026-07-28";
+  assert.equal(mcpEnvelopeKind(old, null), "no_version_in_body");
+  assert.equal(mcpEnvelopeKind(old, { [key]: old }), "legacy_version_in_modern_envelope");
+  assert.equal(mcpEnvelopeKind(modern, { [key]: old }), "different_versions");
+  assert.equal(mcpEnvelopeKind(modern, {}), "missing_modern_envelope");
+  assert.equal(mcpEnvelopeKind(undefined, { [key]: modern }), "missing_version_header");
+  assert.equal(mcpEnvelopeKind(modern, { [key]: modern }), "modern_version_match");
+  assert.equal(mcpArgumentIssue("preview_verification", {}, false, null), "invalid_preview");
+  assert.equal(mcpArgumentIssue("verificar_condicoes", {}, false, false), "missing_url");
+  assert.equal(mcpArgumentIssue("unknown", {}, false, null), "unadvertised_tool");
+  const error = Object.assign(new Error(
+    "Structured content does not match the tool's output schema: do not copy this",
+  ), { code: -32602 });
+  assert.equal(mcpClientDiagnostic(error), "mcp_output_schema");
+  assert.equal(mcpClientDiagnostic(Object.assign(new Error("bad input"), { code: -32602 })), undefined);
+  const feedback = {
+    reason: "integration_error", journeyId: "test-journey", automatic: true,
+    diagnostic: mcpClientDiagnostic(error),
+  };
+  assert.ok(conversionFeedbackInput.safeParse(feedback).success);
+  assert.ok(!conversionFeedbackInput.safeParse({ ...feedback, diagnostic: error.message }).success);
+  assert.ok(!conversionFeedbackInput.safeParse({ ...feedback, reason: "price" }).success);
 });
 
 test("a challenge cannot pass as a successful output in the handler", async () => {

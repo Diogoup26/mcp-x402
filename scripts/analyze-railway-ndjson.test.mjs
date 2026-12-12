@@ -6,6 +6,52 @@ import test from "node:test";
 
 import { analyzeFiles } from "./analyze-railway-ndjson.mjs";
 
+test("separates quotes, unsuccessful submissions and linked discovery", async () => {
+  const file = join(await mkdtemp(join(tmpdir(), "mcp-")), "mcp.ndjson");
+  function row(second, fields) {
+    return {
+      timestamp: new Date(Date.UTC(2026, 11, 12, 0, 0, second)).toISOString(),
+      event: "http_request", path: "/mcp", status: 200, method: "POST",
+      requestId: String(second), clientFingerprint: "a", sourceFingerprint: "b",
+      journeyId: "test-client", journeyIdSource: "client", ...fields,
+    };
+  }
+  const list = { mcpJsonRpcMethod: "tools/list" };
+  const quote = {
+    mcpJsonRpcMethod: "tools/call", mcpToolName: "consultar_ia",
+    mcpArgumentsValid: true, mcpChallengeIssued: true,
+  };
+  const rows = [
+    row(0, list), row(1, quote), row(1, quote),
+    row(2, { ...quote, journeyIdSource: "server" }),
+    row(3, { ...quote, mcpChallengeIssued: false, mcpPaymentPayloadPresent: true,
+      mcpPaymentVerified: false, mcpPaymentOutcome: "verification_failed",
+      funnelStage: "mcp_payment_verification_failed" }),
+    row(4, { ...list, status: 400, mcpHandlerErrorCode: -32022,
+      mcpEnvelopeKind: "legacy_version_in_modern_envelope" }),
+    row(5, list), row(6, list),
+    row(7, { event: "conversion_feedback", reason: "integration_error",
+      diagnostic: "mcp_output_schema" }),
+    { message: JSON.stringify(row(607, quote)) },
+  ];
+  await writeFile(file, rows.map(JSON.stringify).join("\n"));
+  const { summary, journeys } = await analyzeFiles([file], { since: rows[1].timestamp });
+  const m = summary.mcp;
+  assert.equal(m.quotes, 3);
+  assert.equal(m.listByJourney, 1);
+  assert.equal(m.listByFingerprintOnly, 1);
+  assert.equal(m.noLinkedList, 1);
+  assert.equal(m.submitted, 1);
+  assert.equal(m.verificationFailed, 1);
+  assert.equal(m.verified, 0);
+  assert.equal(m.listings, 2);
+  assert.equal(m.sameSourceListSuccessWithin10s, 1);
+  assert.equal(m.mixedVersionEnvelopes, 1);
+  assert.equal(m.clientReports.mcp_output_schema, 1);
+  assert.ok(journeys.some(j => j.stages.includes("challenge_402")));
+  assert.ok(journeys.every(j => !j.stages.includes("payment_verification")));
+});
+
 test("covers every line, filters by time, separates traffic and reconstructs the funnel", async () => {
   const directory = await mkdtemp(join(tmpdir(), "mcp-x402-logs-"));
   const file = join(directory, "sample.ndjson");

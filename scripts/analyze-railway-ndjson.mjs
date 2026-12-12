@@ -3,6 +3,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
+import { summarizeMcp } from "./mcp-diagnostics.mjs";
 
 const FUNNEL_STAGES = [
   "discovery",
@@ -146,6 +147,9 @@ function classifyTraffic(record) {
   const paths = collectValues(record, KEY_GROUPS.path);
   const combined = [...userAgents, ...journeyIds].join(" ");
 
+  if (userAgents.some((value) => /^Diogo-(?:MCP-Buyer|REST-Analyze|REST-Verify)\//i.test(value))) {
+    return "unknown";
+  }
   if (userAgents.some((value) => /^Diogo-/i.test(value)) || journeyIds.some((value) => /^Diogo-/i.test(value))) {
     return "own_test";
   }
@@ -154,7 +158,7 @@ function classifyTraffic(record) {
   if (userAgents.length > 0) {
     return userAgents.some((value) => /^Mozilla\/5\.0/i.test(value))
       ? "potential_external"
-      : "probe_or_indexer";
+      : "unknown";
   }
   return "unknown";
 }
@@ -181,17 +185,17 @@ function detectStages(record) {
     (methods.includes("POST") && paths.some((value) => value.includes("preflight")) && statuses.some((value) => value >= 200 && value < 300))
   ) stages.add("valid_request");
 
-  if (statuses.includes(402) || /(?:payment required|challenge_402|payment_challenge)/.test(text)) stages.add("challenge_402");
+  if (statuses.includes(402) || /(?:payment required|challenge_402|payment_challenge|mcp_x402_challenge|"mcpchallengeissued"\s*:\s*true)/.test(text)) stages.add("challenge_402");
   if (/(?:payment-signature|x-payment|payment_signature|signature_received|payment_payload_received|"paymentsignaturepresent"\s*:\s*true|"mcppaymentpayloadpresent"\s*:\s*true)/.test(text)) {
     stages.add("payment_signature");
   }
-  if (/(?:payment_verified|payment_verification|verify_payment|settlement_(?:success|confirmed)|payment_settled|"paymentverified"\s*:\s*true|"mcppaymentverified"\s*:\s*true)/.test(text)) {
+  if (/(?:payment_verified\b|payment_verification_(?:success|confirmed)\b|settlement_(?:success|confirmed)\b|payment_settled\b|"paymentverified"\s*:\s*true|"mcppaymentverified"\s*:\s*true)/.test(text)) {
     stages.add("payment_verification");
   }
   if (/(?:execution_(?:started|success|failed)|tool_execution|executing_tool|tool_call_started|"executionstartedat"\s*:\s*\d+|"mcpexecutionsucceeded"\s*:\s*(?:true|false))/.test(text)) stages.add("execution");
   if (/(?:delivery_success|request_succeeded|tool_success|execution_success|final_success|"funnelstage"\s*:\s*"(?:paid_success|mcp_paid_success)"|"(?:paymentoutcome|mcppaymentoutcome)"\s*:\s*"settled")/.test(text)) stages.add("success");
   const cosmeticMissingAsset = paths.includes("/favicon.ico") && statuses.length > 0 && statuses.every((value) => value === 404);
-  if ((!cosmeticMissingAsset && statuses.some((value) => value >= 400 && value !== 402)) || /(?:final_error|execution_failed|delivery_error|request_failed|paid_retry_error|mcp_(?:settlement|execution)_error)/.test(text)) {
+  if ((!cosmeticMissingAsset && statuses.some((value) => value >= 400 && value !== 402)) || /(?:final_error|execution_failed|delivery_error|request_failed|paid_retry_error|verification_failed|mcp_pre_payment_rejection|mcp_(?:settlement|execution)_error)/.test(text)) {
     stages.add("error");
   }
   const acceptedFeedback = /(?:conversion_feedback|feedback_(?:received|stored|submitted))/.test(text);
@@ -329,7 +333,6 @@ function sessionKey(event) {
   if (identity.clientFingerprint || identity.sourceFingerprint) {
     return `fingerprint:${event.category}:${identity.clientFingerprint ?? "-"}:${identity.sourceFingerprint ?? "-"}:${identity.userAgent ?? "-"}`;
   }
-  if (identity.userAgent) return `ua:${event.category}:${identity.userAgent}`;
   if (identity.requestCorrelationId) return `request:${identity.requestCorrelationId}`;
   if (identity.requestId) return `request:${identity.requestId}`;
   return `line:${event.file}:${event.line}`;
@@ -458,6 +461,7 @@ export async function analyzeFiles(filePaths, options = {}) {
 
   const files = [];
   const events = [];
+  const mcpRows = [];
 
   for (const filePath of filePaths) {
     const source = await readFile(filePath, "utf8");
@@ -507,6 +511,14 @@ export async function analyzeFiles(filePaths, options = {}) {
       if (!stats.lastTimestamp || Date.parse(timestamp) > Date.parse(stats.lastTimestamp)) stats.lastTimestamp = timestamp;
 
       const timestampMs = Date.parse(timestamp);
+      const isRailwayHttpRecord = hasTopLevelKey(record, ["httpStatus", "clientUa", "edgeRegion"]);
+      if (!isRailwayHttpRecord && timestampMs >= sinceMs - 600_000) {
+        const row = record.event ? record : embeddedObjects(record.message)[0];
+        if (row?.event === "conversion_feedback" ||
+            (row?.event === "http_request" && row.path === "/mcp")) {
+          mcpRows.push({ ...row, timestamp });
+        }
+      }
       if (timestampMs < sinceMs) {
         stats.beforeSinceLines += 1;
         continue;
@@ -515,7 +527,6 @@ export async function analyzeFiles(filePaths, options = {}) {
       stats.analyzedLines += 1;
       if (!stats.analyzedFirstTimestamp || timestampMs < Date.parse(stats.analyzedFirstTimestamp)) stats.analyzedFirstTimestamp = timestamp;
       if (!stats.analyzedLastTimestamp || timestampMs > Date.parse(stats.analyzedLastTimestamp)) stats.analyzedLastTimestamp = timestamp;
-      const isRailwayHttpRecord = hasTopLevelKey(record, ["httpStatus", "clientUa", "edgeRegion"]);
       events.push({
         file: filePath,
         line: index + 1,
@@ -548,6 +559,7 @@ export async function analyzeFiles(filePaths, options = {}) {
     },
     summary: {
       ...summarizeJourneys(journeys),
+      mcp: summarizeMcp(mcpRows, sinceMs),
       requests: summarizeRequests(events),
       correlation,
     },

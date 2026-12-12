@@ -448,6 +448,31 @@ HTTP 5xx result, a paid MCP tool error, or a missing settlement receipt after
 a payment was made. They never infer `price`, `research_only`, `no_wallet`, or
 another human or commercial motivation.
 
+## MCP client compatibility and diagnostics
+
+Use the protocol negotiated by your SDK. The 2025-03-26 and 2025-06-18
+clients get JSON Schema draft-07. The 2025-11-25 and 2026-07-28 clients get
+JSON Schema 2020-12. For 2026-07-28, keep the HTTP headers and per-request
+metadata consistent. Do not mix the 2025 handshake with a 2026 envelope.
+Refresh `tools/list` after an upgrade. Each paid tool advertises both the
+successful result and the x402 quote. Treat `isError: true` with a valid
+`PaymentRequired` object as a quote. Always check the terms before authorizing.
+
+Generate one random `x-journey-id` per attempt and reuse it across discovery,
+preflight, the quote, an authorized retry and optional feedback. Do not put
+account identifiers in this header. A client reporting `integration_error`
+may include a `diagnostic` of `mcp_output_schema`, `mcp_version` or
+`mcp_header_mismatch`. The reference buyer only sends a category for a
+recognized technical error. Never send prompts, URLs, signatures or stack traces.
+
+Run `npm run test:mcp` for offline client tests. The `summary.mcp` section of
+`npm run logs:analyze` counts application events, including probes. Provide
+ten minutes of prior logs when using `--since`. The counts separate a shared
+client-supplied journey ID from a timing match on technical fingerprints.
+Neither establishes a person's identity. A successful listing after an error
+is a technical observation. Only a client can report its local validation
+failure. Missing events leave the reason for a stop unknown.
+
 ## Controlled Smoke Test (No Payment)
 
 After deployment, validate discovery, preflight, the OpenAPI feedback contract,

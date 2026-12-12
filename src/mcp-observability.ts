@@ -38,6 +38,41 @@ export function isSupportedMcpToolName(
   return value !== null && supportedTools.has(value);
 }
 
+// Describe the protocol shape without recording body metadata, arguments,
+// client names, payment data, or session identifiers.
+export function mcpEnvelopeKind(
+  header: string | undefined,
+  meta: Record<string, unknown> | null,
+) {
+  const key = "io.modelcontextprotocol/protocolVersion";
+  if (!meta || !Object.hasOwn(meta, key)) {
+    return header === "2026-07-28" ? "missing_modern_envelope" : "no_version_in_body";
+  }
+  const version = meta[key];
+  if (typeof version !== "string") return "invalid_version_field";
+  if (!header) return "missing_version_header";
+  if (header !== version) return "different_versions";
+  if (["2025-03-26", "2025-06-18", "2025-11-25"].includes(version)) {
+    return "legacy_version_in_modern_envelope";
+  }
+  return version === "2026-07-28" ? "modern_version_match" : "other_version";
+}
+
+export function mcpArgumentIssue(
+  tool: string | null, args: unknown, previewValid: boolean, paidValid: boolean | null,
+) {
+  if (tool === "preview_verification") return previewValid ? null : "invalid_preview";
+  if (!isSupportedMcpToolName(tool)) return tool ? "unadvertised_tool" : "missing_tool";
+  if (paidValid) return null;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return "missing_or_invalid_object";
+  if (tool === "consultar_ia") return "invalid_prompt";
+  if (!Object.hasOwn(args, "url")) return "missing_url";
+  if (tool === "verificar_condicoes" && !Object.hasOwn(args, "condicoes")) {
+    return "missing_conditions";
+  }
+  return "invalid_argument_value";
+}
+
 export function classifyKnownToolPrePaymentRejection(
   input: McpPrePaymentDiagnostic,
 ): McpPrePaymentRejectionCategory | null {

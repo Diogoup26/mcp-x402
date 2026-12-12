@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import {
   getEffectiveFeedbackStage,
   getFeedbackHint,
+  mcpClientDiagnostic,
   parseFeedbackOptions,
   sendFeedback,
   shouldStopBeforePayment,
@@ -18,7 +19,7 @@ const MCP_URL =
   process.env.MCP_ENDPOINT ??
   "https://mcp-x402-production.up.railway.app/mcp";
 const SERVICE_ORIGIN = new URL(MCP_URL).origin;
-const SERVICE_VERSION = "1.2.9";
+const SERVICE_VERSION = "1.2.12";
 const USER_AGENT = `Diogo-MCP-Buyer/${SERVICE_VERSION}`;
 const NETWORK = "eip155:8453";
 const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
@@ -237,6 +238,8 @@ async function main(): Promise<void> {
       transport as unknown as Parameters<typeof client.connect>[0],
     );
     connected = true;
+    // Load the advertised output validators before requesting a quote.
+    await client.listTools();
 
     currentStage = "payment";
     const result = await client.callTool(tool, toolArguments);
@@ -283,6 +286,7 @@ async function main(): Promise<void> {
       process.exitCode = 1;
     }
   } catch (error) {
+    const diagnostic = mcpClientDiagnostic(error);
     if (feedback.reason && !feedbackAttempted) {
       try {
         await sendConfiguredFeedback(
@@ -293,7 +297,7 @@ async function main(): Promise<void> {
       }
     } else if (
       !feedback.reason &&
-      (currentStage === "discovery" || currentStage === "preflight")
+      (currentStage === "discovery" || currentStage === "preflight" || diagnostic)
     ) {
       const sent = await trySendAutomaticIntegrationFeedback({
         serviceOrigin: SERVICE_ORIGIN,
@@ -301,6 +305,7 @@ async function main(): Promise<void> {
         userAgent: USER_AGENT,
         stage: currentStage,
         intent: TOOL_INTENT,
+        diagnostic,
       });
       if (sent) console.error("FEEDBACK TÉCNICO AUTOMÁTICO: integration_error");
     }

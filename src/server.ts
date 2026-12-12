@@ -25,6 +25,7 @@ import {
   conversionFeedbackInput,
   FEEDBACK_INTENTS,
   FEEDBACK_REASONS,
+  MCP_DIAGNOSTICS,
   FEEDBACK_STAGES,
   JOURNEY_ID_PATTERN,
 } from "./feedback.js";
@@ -36,12 +37,14 @@ import {
 } from "./client-guidance.js";
 import {
   classifyKnownToolPrePaymentRejection,
+  mcpArgumentIssue,
+  mcpEnvelopeKind,
   isSupportedMcpToolName,
   SUPPORTED_MCP_TOOL_NAMES,
   type McpPrePaymentRejectionCategory,
   type SupportedMcpToolName,
 } from "./mcp-observability.js";
-import { paidToolOutput } from "./mcp-paid-output.js";
+import { paidToolOutput, schemasForMcp } from "./mcp-paid-output.js";
 import {
   BAZAAR_ARGUMENT_DESCRIPTIONS,
   BAZAAR_OUTPUT_SCHEMAS,
@@ -142,6 +145,8 @@ function getVerificationPreview(
 const OBSERVABILITY_SALT =
   process.env.OBSERVABILITY_SALT?.trim() || randomUUID();
 type McpTraceState = {
+  envelopeKind: ReturnType<typeof mcpEnvelopeKind> | null;
+  argumentIssue: ReturnType<typeof mcpArgumentIssue>;
   jsonRpcMethod: string | null;
   jsonRpcVersion: string | null;
   jsonRpcIdPresent: boolean;
@@ -274,6 +279,8 @@ if (publicMcpUrl.protocol !== "https:") {
 
 function createMcpTraceState(): McpTraceState {
   return {
+    envelopeKind: null,
+    argumentIssue: null,
     jsonRpcMethod: null,
     jsonRpcVersion: null,
     jsonRpcIdPresent: false,
@@ -603,7 +610,8 @@ function getFeedbackInstructions(journeyId: string) {
     url: `${PUBLIC_SERVICE_URL}/feedback`,
     journeyId,
     required: ["journeyId", "reason"],
-    optionalFields: ["stage", "intent", "automatic"],
+    optionalFields: ["stage", "intent", "automatic", "diagnostic"],
+    diagnostics: MCP_DIAGNOSTICS,
     reasons: FEEDBACK_REASONS,
     stages: FEEDBACK_STAGES,
     intents: FEEDBACK_INTENTS,
@@ -1305,7 +1313,8 @@ const paidVerifyConditionsToolV2 =
     paidVerifyConditionsTool,
   );
 
-const handler = createMcpHandler(() => {
+const handler = createMcpHandler(({ era, requestInfo }) => {
+  const contract = schemasForMcp(era, requestInfo?.headers.get("mcp-protocol-version"));
   const server = new McpServer({
     name: "mcp-x402",
     version: SERVICE_VERSION,
@@ -1316,8 +1325,8 @@ const handler = createMcpHandler(() => {
     {
       title: "Preview an evidence-backed verification for free",
       description: MCP_TOOL_DESCRIPTIONS.preview_verification,
-      inputSchema: previewVerificationInput,
-      outputSchema: previewVerificationOutputSchema,
+      inputSchema: contract(previewVerificationInput),
+      outputSchema: contract(previewVerificationOutputSchema),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1357,8 +1366,8 @@ const handler = createMcpHandler(() => {
     {
       title: "General AI consultation",
       description: MCP_TOOL_DESCRIPTIONS.consultar_ia,
-      inputSchema: consultInput,
-      outputSchema: paidToolOutput(consultOutputSchema),
+      inputSchema: contract(consultInput),
+      outputSchema: contract(paidToolOutput(consultOutputSchema)),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1388,8 +1397,8 @@ const handler = createMcpHandler(() => {
     {
       title: "Analyze a public web page",
       description: MCP_TOOL_DESCRIPTIONS.analisar_url,
-      inputSchema: analyzeUrlInput,
-      outputSchema: paidToolOutput(analyzeOutputSchema),
+      inputSchema: contract(analyzeUrlInput),
+      outputSchema: contract(paidToolOutput(analyzeOutputSchema)),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1424,8 +1433,8 @@ const handler = createMcpHandler(() => {
     {
       title: "Verify conditions with evidence",
       description: MCP_TOOL_DESCRIPTIONS.verificar_condicoes,
-      inputSchema: verifyConditionsInput,
-      outputSchema: paidToolOutput(verificationOutputSchema),
+      inputSchema: contract(verifyConditionsInput),
+      outputSchema: contract(paidToolOutput(verificationOutputSchema)),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -2093,6 +2102,11 @@ app.use((req, res, next) => {
       mcpProtocolVersion: isMcpEndpoint
         ? getSafeHeader(req.get("mcp-protocol-version"), 100)
         : null,
+      ...(isMcpEndpoint && {
+        mcpEnvelopeKind: mcpTraceState.envelopeKind,
+        mcpArgumentIssue: mcpTraceState.argumentIssue,
+        mcpMethodHeaderPresent: Boolean(req.get("mcp-method")),
+      }),
       mcpJsonRpcMethod: isMcpEndpoint
         ? mcpTraceState.jsonRpcMethod
         : null,
@@ -2466,6 +2480,7 @@ app.get("/.well-known/x402", (_req, res) => {
       method: "POST",
       optional: true,
       reasons: FEEDBACK_REASONS,
+      diagnostics: MCP_DIAGNOSTICS,
       stages: FEEDBACK_STAGES,
       intents: FEEDBACK_INTENTS,
       freeTextAccepted: false,
@@ -2874,6 +2889,11 @@ app.get("/openapi.json", (_req, res) => {
                       description:
                         "Objetivo opcional declarado pelo cliente, separado do motivo de abandono ou resultado.",
                     },
+                    diagnostic: {
+                      type: "string",
+                      enum: [...MCP_DIAGNOSTICS],
+                      description: "Código técnico opcional para integration_error, sem texto livre.",
+                    },
                     automatic: {
                       type: "boolean",
                       default: false,
@@ -3243,7 +3263,8 @@ app.post("/feedback", (req, res) => {
       accepted: false,
       error: "invalid_feedback",
       required: ["journeyId", "reason"],
-      optional: ["stage", "intent", "automatic"],
+      optional: ["stage", "intent", "automatic", "diagnostic"],
+      allowedDiagnostics: MCP_DIAGNOSTICS,
       allowedReasons: FEEDBACK_REASONS,
       allowedStages: FEEDBACK_STAGES,
       allowedIntents: FEEDBACK_INTENTS,
@@ -3265,6 +3286,7 @@ app.post("/feedback", (req, res) => {
     stage: parsed.data.stage ?? null,
     intent: parsed.data.intent ?? null,
     automatic: parsed.data.automatic ?? false,
+    diagnostic: parsed.data.diagnostic ?? null,
     sourceFingerprint: res.locals.sourceFingerprint,
     clientFingerprint: res.locals.clientFingerprint,
   }));
@@ -3328,6 +3350,15 @@ app.all("/mcp", (req, res) => {
   const state = res.locals.mcpTraceState as McpTraceState;
 
   state.jsonRpcMethod = jsonRpcMethod;
+  state.envelopeKind = mcpEnvelopeKind(req.get("mcp-protocol-version"), meta);
+  if (jsonRpcMethod === "tools/call") {
+    state.argumentIssue = mcpArgumentIssue(
+      toolName, toolArguments,
+      toolName === "preview_verification" &&
+        previewVerificationInput.safeParse(toolArguments === undefined ? {} : toolArguments).success,
+      argumentsValid,
+    );
+  }
   state.jsonRpcVersion = jsonRpcVersion;
   state.jsonRpcIdPresent = jsonRpcIdPresent;
   state.toolName = toolName;

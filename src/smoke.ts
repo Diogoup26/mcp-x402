@@ -107,7 +107,7 @@ async function main(): Promise<void> {
   );
   const discoveryBody = await discovery.json() as {
     endpoints?: unknown[];
-    feedback?: { endpoint?: unknown; reasons?: unknown; intents?: unknown };
+    feedback?: { endpoint?: unknown; reasons?: unknown; intents?: unknown; diagnostics?: unknown[] };
     continuation?: {
       analyze?: { steps?: unknown[] };
       mcp?: { automaticClient?: unknown; steps?: unknown[] };
@@ -120,6 +120,7 @@ async function main(): Promise<void> {
   );
   assert(
     discoveryBody.feedback?.endpoint === `${SERVICE_URL}/feedback` &&
+      discoveryBody.feedback.diagnostics?.includes("mcp_output_schema") &&
       Array.isArray(discoveryBody.feedback.reasons) &&
       Array.isArray(discoveryBody.feedback.intents),
     "Discovery x402 sem metadata completa de feedback",
@@ -482,7 +483,7 @@ async function main(): Promise<void> {
       typeof tool === "object" &&
       (tool as { name?: unknown }).name === "verificar_condicoes",
   ) as {
-    outputSchema?: { type: "object"; anyOf?: { required?: string[] }[] };
+    outputSchema?: { type: "object"; $schema?: string; anyOf?: { required?: string[] }[] };
     annotations?: {
       readOnlyHint?: unknown;
       destructiveHint?: unknown;
@@ -491,6 +492,7 @@ async function main(): Promise<void> {
   } | undefined;
   assert(
     verificationTool?.outputSchema?.type === "object" &&
+      verificationTool.outputSchema.$schema === "http://json-schema.org/draft-07/schema#" &&
       verificationTool.outputSchema.anyOf?.some(({ required }) =>
         required?.includes("pageHash") && required.includes("decisao"),
       ) &&
