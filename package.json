@@ -4,7 +4,7 @@
   "description": "Evidence-backed x402 web verification for AI agents, with auditable decisions, textual evidence and structured MCP results.",
   "main": "dist/server.js",
   "scripts": {
-    "test": "npm run build && node --test dist/improvements.test.js scripts/bazaar-forwarding.test.mjs",
+    "test": "npm run build && node --test dist/improvements.test.js scripts/bazaar-forwarding.test.mjs scripts/delivery.test.mjs",
     "dev": "tsx src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",

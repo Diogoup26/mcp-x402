@@ -45,6 +45,13 @@ import {
   type McpPrePaymentRejectionCategory,
   type SupportedMcpToolName,
 } from "./mcp-observability.js";
+import {
+  analyzeOutputSchema, consultOutputSchema, verificationDecisionSchema,
+  verificationOutputSchema, type VerificationDecision,
+} from "./paid-results.js";
+import {
+  DELIVERY_HEADER, DELIVERY_VERSION, DeliveryRegistry, deliveryInput, deliveryInstructions,
+} from "./delivery.js";
 import { paidToolOutput, schemasForMcp } from "./mcp-paid-output.js";
 import {
   BAZAAR_ARGUMENT_DESCRIPTIONS,
@@ -186,6 +193,7 @@ type RequestTrace = Omit<McpRequestTrace, "state">;
 
 const mcpRequestContext = new AsyncLocalStorage<McpRequestTrace>();
 const requestContext = new AsyncLocalStorage<RequestTrace>();
+const deliveries = new DeliveryRegistry();
 
 const originalConsoleLog = console.log.bind(console);
 const FACILITATOR_EXTENSION_PREFIX = "[x402] extension responses: ";
@@ -612,6 +620,7 @@ function getFeedbackInstructions(journeyId: string) {
     journeyId,
     required: ["journeyId", "reason"],
     optionalFields: ["stage", "intent", "automatic", "diagnostic"],
+    deliveryConfirmation: deliveryInstructions,
     diagnostics: MCP_DIAGNOSTICS,
     reasons: FEEDBACK_REASONS,
     stages: FEEDBACK_STAGES,
@@ -646,40 +655,6 @@ function getFeedbackOpenApiHeaders() {
 }
 
 type VerifyConditionsInput = z.infer<typeof verifyConditionsInput>;
-
-const verificationDecisionSchema = z.object({
-  decisao: z.enum(["confirmado", "rejeitado", "incerto"]),
-  condicoes: z.array(
-    z.object({
-      condicao: z.string(),
-      estado: z.enum(["confirmada", "rejeitada", "incerta"]),
-      prova: z.string().nullable(),
-      explicacao: z.string(),
-    }),
-  ),
-  resumo: z.string(),
-});
-
-type VerificationDecision = z.infer<typeof verificationDecisionSchema>;
-
-const consultOutputSchema = z.object({
-  answer: z.string(),
-});
-
-const analyzeOutputSchema = z.object({
-  source: z.string().url(),
-  title: z.string(),
-  report: z.string(),
-});
-
-const verificationOutputSchema = z.object({
-  source: z.string().url(),
-  title: z.string(),
-  verifiedAt: z.string(),
-  decisao: verificationDecisionSchema,
-  verificationId: z.string().uuid(),
-  pageHash: z.string().regex(/^sha256:[a-f0-9]{64}$/),
-});
 
 const previewVerificationOutputSchema = z.object({
   kind: z.literal("static_example"),
@@ -2000,6 +1975,10 @@ app.use((req, res, next) => {
   res.locals.executionSucceeded = null;
   res.setHeader("x-request-id", requestId);
   res.setHeader("x-journey-id", journeyId);
+  const receiptRequested = Boolean(inboundJourneyId) && req.method === "POST" &&
+    ["/analyze", "/verify-conditions", "/mcp"].includes(req.path) &&
+    req.get(DELIVERY_HEADER) === DELIVERY_VERSION;
+  if (receiptRequested) res.setHeader(DELIVERY_HEADER, DELIVERY_VERSION);
 
   res.on("finish", () => {
     responseFinished = true;
@@ -2073,7 +2052,7 @@ app.use((req, res, next) => {
       req.path === "/feedback" ? "feedback" :
       "other";
 
-    console.log(JSON.stringify({
+    const finishedRequest = {
       timestamp: new Date().toISOString(),
       level: "info",
       event: "http_request",
@@ -2203,8 +2182,11 @@ app.use((req, res, next) => {
               : Date.now()) - res.locals.executionStartedAt
           : null,
       deliveryOutcome: "response_finished",
+      ...(receiptRequested && { deliveryConfirmationRequested: true }),
       durationMs: Date.now() - startedAt,
-    }));
+    };
+    if (receiptRequested) deliveries.remember(finishedRequest);
+    console.log(JSON.stringify(finishedRequest));
   });
 
   res.on("close", () => {
@@ -2491,6 +2473,7 @@ app.get("/.well-known/x402", (_req, res) => {
       optional: true,
       reasons: FEEDBACK_REASONS,
       diagnostics: MCP_DIAGNOSTICS,
+      deliveryConfirmation: deliveryInstructions,
       stages: FEEDBACK_STAGES,
       intents: FEEDBACK_INTENTS,
       freeTextAccepted: false,
@@ -2865,7 +2848,7 @@ app.get("/openapi.json", (_req, res) => {
         post: {
           summary: "Regista feedback normalizado e opcional da jornada",
           description:
-            "Não cobra e não aceita texto livre. O motivo deve ser escolhido explicitamente pelo cliente. O valor integration_error só pode ser enviado automaticamente quando o comprador detetar objetivamente uma falha técnica.",
+            "Feedback gratuito. O cliente pode optar por confirmar a receção de um resultado pago com delivery_received. Para isso, envie x-delivery-confirmation v1 e x-journey-id no pedido pago e repita o mesmo x-journey-id nesta confirmação. Não repita pagamentos por falhas de feedback.",
           tags: ["Feedback", "Observability"],
           requestBody: {
             required: true,
@@ -2875,7 +2858,19 @@ app.get("/openapi.json", (_req, res) => {
                   type: "object",
                   additionalProperties: false,
                   required: ["journeyId", "reason"],
+                  allOf: [{
+                    if: { properties: { reason: { const: "delivery_received" } } },
+                    then: {
+                      required: ["stage", "responseRequestId"],
+                      properties: { stage: { const: "delivery" }, diagnostic: false, intent: false, automatic: false },
+                    },
+                    else: { properties: { responseRequestId: false } },
+                  }],
                   properties: {
+                    responseRequestId: {
+                      type: "string", format: "uuid",
+                      description: "x-request-id da resposta paga concluída, usado uma única vez no prazo de dez minutos.",
+                    },
                     journeyId: {
                       type: "string",
                       pattern: "^[A-Za-z0-9_-]{8,128}$",
@@ -2884,7 +2879,7 @@ app.get("/openapi.json", (_req, res) => {
                     },
                     reason: {
                       type: "string",
-                      enum: [...FEEDBACK_REASONS],
+                      enum: [...FEEDBACK_REASONS, "delivery_received"],
                       description:
                         "Motivo normalizado escolhido explicitamente. Não inferir motivações humanas.",
                     },
@@ -2939,6 +2934,9 @@ app.get("/openapi.json", (_req, res) => {
           responses: {
             "202": {
               description: "Feedback validado e registado.",
+            },
+            "409": {
+              description: "Confirmação sem resposta paga elegível, já registada ou expirada. Não repetir o pagamento.",
             },
             "400": {
               description:
@@ -3266,6 +3264,23 @@ app.post("/preflight/verify-conditions", (req, res) => {
 });
 
 app.post("/feedback", (req, res) => {
+  if (req.body?.reason === "delivery_received") {
+    const receipt = deliveryInput.safeParse(req.body);
+    if (!receipt.success || req.get("x-journey-id") !== receipt.data.journeyId) {
+      res.status(400).json({ accepted: false, error: "invalid_delivery_confirmation" });
+      return;
+    }
+    if (!deliveries.consume(receipt.data)) {
+      res.status(409).json({ accepted: false, error: "no_pending_delivery" });
+      return;
+    }
+    console.log(JSON.stringify({
+      timestamp: new Date().toISOString(), level: "info", event: "delivery_confirmed",
+      requestId: res.locals.requestId, paidRequestId: receipt.data.responseRequestId,
+    }));
+    res.status(202).json({ accepted: true, reason: "delivery_received" });
+    return;
+  }
   const parsed = conversionFeedbackInput.safeParse(req.body);
 
   if (!parsed.success) {

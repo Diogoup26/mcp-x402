@@ -107,7 +107,10 @@ async function main(): Promise<void> {
   );
   const discoveryBody = await discovery.json() as {
     endpoints?: unknown[];
-    feedback?: { endpoint?: unknown; reasons?: unknown; intents?: unknown; diagnostics?: unknown[] };
+    feedback?: {
+      endpoint?: unknown; reasons?: unknown; intents?: unknown; diagnostics?: unknown[];
+      deliveryConfirmation?: { defaultEnabled?: unknown; expiresInSeconds?: unknown; requestHeader?: unknown };
+    };
     continuation?: {
       analyze?: { steps?: unknown[] };
       mcp?: { automaticClient?: unknown; steps?: unknown[] };
@@ -121,6 +124,9 @@ async function main(): Promise<void> {
   assert(
     discoveryBody.feedback?.endpoint === `${SERVICE_URL}/feedback` &&
       discoveryBody.feedback.diagnostics?.includes("mcp_output_schema") &&
+      discoveryBody.feedback.deliveryConfirmation?.defaultEnabled === false &&
+      discoveryBody.feedback.deliveryConfirmation.expiresInSeconds === 600 &&
+      discoveryBody.feedback.deliveryConfirmation.requestHeader === "x-delivery-confirmation" &&
       Array.isArray(discoveryBody.feedback.reasons) &&
       Array.isArray(discoveryBody.feedback.intents),
     "Discovery x402 sem metadata completa de feedback",
@@ -166,7 +172,7 @@ async function main(): Promise<void> {
               "application/json"?: {
                 schema?: {
                   required?: unknown;
-                  properties?: { intent?: { enum?: unknown } };
+                  properties?: { intent?: { enum?: unknown }; responseRequestId?: { format?: unknown }; reason?: { enum?: unknown[] } };
                 };
               };
             };
@@ -183,6 +189,8 @@ async function main(): Promise<void> {
     Array.isArray(feedbackSchema?.required) &&
       feedbackSchema.required.includes("journeyId") &&
       feedbackSchema.required.includes("reason") &&
+      feedbackSchema.properties?.responseRequestId?.format === "uuid" &&
+      feedbackSchema.properties?.reason?.enum?.includes("delivery_received") &&
       Array.isArray(feedbackSchema.properties?.intent?.enum),
     "OpenAPI não documenta completamente /feedback",
   );
@@ -283,7 +291,7 @@ async function main(): Promise<void> {
     402,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-delivery-confirmation": "v1" },
       body: JSON.stringify(analyzeBody),
     },
   );
@@ -309,6 +317,19 @@ async function main(): Promise<void> {
     "Analyze 402 sem instruções de feedback",
   );
   await analyzeChallenge.body?.cancel();
+  assert(analyzeChallenge.headers.get("x-delivery-confirmation") === "v1",
+    "O serviço não reconheceu a opção de confirmação de receção");
+  const unpaid = await expectStatus("free quote cannot confirm delivery", "/feedback", 409, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      journeyId: JOURNEY_ID, stage: "delivery", reason: "delivery_received",
+      responseRequestId: analyzeChallenge.headers.get("x-request-id"),
+    }),
+  });
+  const rejected = await unpaid.json() as { accepted?: unknown; error?: unknown };
+  assert(rejected.accepted === false && rejected.error === "no_pending_delivery",
+    "Uma cotação gratuita não deve dar origem a uma confirmação de receção");
 
   const verifyBody = {
     url: "https://example.com",
