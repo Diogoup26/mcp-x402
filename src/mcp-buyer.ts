@@ -3,6 +3,7 @@ import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { createx402MCPClient } from "@x402/mcp";
 import { privateKeyToAccount } from "viem/accounts";
 import { randomUUID } from "node:crypto";
+import { optionalDeliveryReporter } from "./delivery-buyer.js";
 import {
   getEffectiveFeedbackStage,
   getFeedbackHint,
@@ -190,7 +191,11 @@ async function main(): Promise<void> {
     }
     const signer = privateKeyToAccount(privateKey as `0x${string}`);
 
+    const delivery = optionalDeliveryReporter({
+      origin: SERVICE_ORIGIN, journeyId: JOURNEY_ID, userAgent: USER_AGENT, tool, network: NETWORK,
+    });
     client = createx402MCPClient({
+      ...(delivery && { mcpClientOptions: { jsonSchemaValidator: delivery.mcpValidator() } }),
       name: "mcp-x402-buyer",
       version: "1.0.0",
       schemes: [{ network: NETWORK, client: new ExactEvmScheme(signer) }],
@@ -231,7 +236,12 @@ async function main(): Promise<void> {
     });
 
     const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), {
-      requestInit: { headers: journeyHeaders },
+      requestInit: { headers: { ...journeyHeaders, ...delivery?.headers } },
+      ...(delivery && { fetch: async (url: string | URL | Request, init?: RequestInit) => {
+        const response = await fetch(url, init);
+        if (init?.method === "POST") delivery.capture(response);
+        return response;
+      } }),
     });
     currentStage = "preflight";
     await client.connect(
@@ -257,6 +267,10 @@ async function main(): Promise<void> {
       console.log("RECIBO MCP:", JSON.stringify(result.paymentResponse));
     }
     console.log("RESPOSTA MCP:", JSON.stringify(result.content, null, 2));
+    if (delivery && paymentSettled && !result.isError) {
+      const reported = await delivery.confirmMcp(result);
+      console.log("CONFIRMAÇÃO DE RECEÇÃO:", reported ? "aceite" : "não registada");
+    }
 
     if (feedback.reason) {
       await sendConfiguredFeedback(

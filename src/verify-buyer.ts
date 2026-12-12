@@ -2,6 +2,7 @@ import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { privateKeyToAccount } from "viem/accounts";
 import { randomUUID } from "node:crypto";
+import { optionalDeliveryReporter } from "./delivery-buyer.js";
 import {
   getEffectiveFeedbackStage,
   getFeedbackHint,
@@ -151,11 +152,15 @@ async function main(): Promise<void> {
     const client = new x402Client();
     registerExactEvmScheme(client, { signer });
     const fetchWithPayment = wrapFetchWithPayment(fetch, client);
+    const delivery = optionalDeliveryReporter({
+      origin: SERVICE_ORIGIN, journeyId: JOURNEY_ID, userAgent: USER_AGENT,
+      tool: "verificar_condicoes", network: "eip155:8453",
+    });
 
     currentStage = "payment";
     const response = await fetchWithPayment(VERIFY_ENDPOINT, {
       method: "POST",
-      headers: { ...journeyHeaders, "Content-Type": "application/json" },
+      headers: { ...journeyHeaders, ...delivery?.headers, "Content-Type": "application/json" },
       body: JSON.stringify(requestBody),
     });
     const result = await response.text();
@@ -170,6 +175,10 @@ async function main(): Promise<void> {
     }
     console.log("ESTADO:", response.status);
     console.log("RESPOSTA:", result);
+    if (delivery && response.ok) {
+      const reported = await delivery.confirmRest(response, result);
+      console.log("CONFIRMAÇÃO DE RECEÇÃO:", reported ? "aceite" : "não registada");
+    }
     console.log(
       "FEEDBACK DISPONÍVEL:",
       response.headers.get("x-feedback-endpoint") ?? `${SERVICE_ORIGIN}/feedback`,

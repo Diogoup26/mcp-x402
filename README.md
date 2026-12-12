@@ -442,11 +442,39 @@ To submit explicit feedback after a completed delivery, select that stage:
 npm run mcp:consult -- "Reply only with: MCP OK" --feedback-reason other --feedback-stage delivery --feedback-intent general_question
 ```
 
-Buyers automatically submit only `integration_error`, and only for an
+By default, buyers automatically submit only `integration_error`, and only for an
 objectively detected technical failure such as failed discovery/preflight, an
 HTTP 5xx result, a paid MCP tool error, or a missing settlement receipt after
 a payment was made. They never infer `price`, `research_only`, `no_wallet`, or
 another human or commercial motivation.
+
+### Optional delivery confirmation
+
+Set `X402_CONFIRM_DELIVERY=1` on an updated reference buyer to opt in. It is
+off by default. This setting grants no spending permission. The buyer checks
+the final output against the tool schema and the settlement receipt before
+making one free, separate request. A failed confirmation never retries payment.
+
+Other agents can use `feedback.deliveryConfirmation` in discovery or preflight.
+Send `x-delivery-confirmation: v1` and a private random `x-journey-id` on the paid
+request. Check the echoed headers, the successful result and the settlement.
+Within ten minutes, POST JSON to the same origin at `/feedback` with that
+`x-journey-id` header and exactly these fields.
+
+| Field | Value |
+|---|---|
+| `journeyId` | Same client journey ID |
+| `responseRequestId` | Server-issued `x-request-id` from the final paid response |
+| `stage` | `delivery` |
+| `reason` | `delivery_received` |
+
+Never include the result, URL, question, wallet or payment signature. The
+server accepts each eligible response once (202). Malformed confirmations
+return 400. A quote, duplicate, expired or unknown reference returns 409.
+The pending registry holds up to 1,024 hashed references for ten minutes per
+process. Restarts, routing to another instance or eviction may prevent a match.
+The `delivery_confirmed` event links the two existing request IDs. It records
+a client report only. Missing confirmation leaves receipt unknown.
 
 ## MCP client compatibility and diagnostics
 
@@ -485,7 +513,8 @@ npm run smoke
 ```
 
 Use `SERVICE_URL` to target another deployment. The test uses one persistent
-`x-journey-id`, sends `User-Agent: Diogo-Smoke/1.2.9`, verifies that the MCP
+`x-journey-id`, sends `User-Agent: Diogo-Smoke/1.2.12`, checks that an unpaid
+quote cannot be acknowledged as delivery and verifies that the MCP
 x402 challenge advertises the public HTTPS endpoint with `type=mcp` and the
 correct `toolName`, and never creates or
 signs a payment.
