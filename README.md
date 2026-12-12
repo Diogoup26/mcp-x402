@@ -312,6 +312,49 @@ IDs by fingerprint and temporal proximity, and counts only accepted normalized
 feedback. It deliberately does not treat an isolated `402` as purchase intent
 and does not infer human identity or motivation from request metadata.
 
+### Audit a bounded application log export
+
+The analyzer also reads Railway deploy records with an `attributes` array of
+key/value pairs, attribute maps, JSON in `message`, and flat application events.
+Pass one record per line. Use a complete application stream for the archive
+check. Do not mix an edge-only capture into application counts.
+
+```bash
+node scripts/analyze-railway-ndjson.mjs --check-archive \
+  --since 2026-01-02T00:00:00Z --until 2026-01-02T04:00:00Z \
+  --out summary.json application.ndjson
+```
+
+The time range includes the start and excludes the end. Include ten minutes of
+context on each side when available. Only events inside the range contribute to
+totals. The additional rows support matching around a boundary. Revisit pending
+quotes when the next block arrives. Use `--summary-only` for aggregate output
+from a partial stream. It omits file names, event details and journey identifiers.
+
+`--check-archive` also emits aggregates and exits 2 on `coverage.archiveWarnings`.
+Inspect the source if request fields are missing or application quote flags
+disagree with `mcp_payment_challenge` by count or request ID. Check adjacent
+blocks for a pair split across a boundary. An empty interval needs a separate
+source check. Preserve valid data and mark unresolved gaps. Recheck after
+writing the archive. Line coverage measures the fraction of non-empty input
+lines with a parseable timestamp. Verify source caps and time continuity separately.
+
+`summary.mcp` separates tool calls, previews, argument issues, protocol errors,
+retries, client reports and price requests. `byTraffic` separates own tests,
+recognized automation and unclassified traffic. `followUp` counts quotes with a
+subsequent submission for the same tool within ten minutes. Explicit journey
+matches, weaker technical matches, competing quotes, untraceable requests and
+open windows are separate. A failed submission still counts as a submission.
+Absence of an observed submission cannot establish the reason. `quotesAfter`
+counts price requests after a preview or invalid arguments, including repeats.
+
+`summary.mcp.rest` tracks the REST payment stages alongside the MCP counts.
+`paidResponsesFinished` requires submission, verification, successful execution,
+positive settlement and a finished 2xx response on a single application request.
+The historical `completedPurchases` field is now null. The server cannot prove
+client receipt or commercial independence from these events. A completed
+server response and a client-confirmed purchase are separate measures.
+
 
 ## Ready-to-Run x402 Buyer
 

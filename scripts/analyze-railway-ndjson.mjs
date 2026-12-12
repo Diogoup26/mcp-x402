@@ -4,6 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { summarizeMcp } from "./mcp-diagnostics.mjs";
+import { normalizeRailwayRecord, paidResponseFinished } from "./railway-record.mjs";
 
 const FUNNEL_STAGES = [
   "discovery",
@@ -13,6 +14,7 @@ const FUNNEL_STAGES = [
   "payment_signature",
   "payment_verification",
   "execution",
+  "settlement",
   "success",
   "error",
   "feedback",
@@ -107,38 +109,10 @@ function extractTimestamp(record) {
   return null;
 }
 
-function numericStatuses(record) {
-  return collectValues(record, KEY_GROUPS.status)
-    .map((value) => Number.parseInt(value, 10))
-    .filter(Number.isFinite);
-}
-
 function hasTopLevelKey(record, acceptedKeys) {
   if (!record || typeof record !== "object" || Array.isArray(record)) return false;
   const accepted = new Set(acceptedKeys.map(normalizedKey));
   return Object.keys(record).some((key) => accepted.has(normalizedKey(key)));
-}
-
-function searchableText(record) {
-  const chunks = [JSON.stringify(record)];
-  const seen = new Set();
-
-  function visit(value, depth = 0) {
-    if (depth > 8 || value === null || value === undefined) return;
-    if (typeof value === "string") {
-      for (const embedded of embeddedObjects(value)) {
-        chunks.push(JSON.stringify(embedded));
-        visit(embedded, depth + 1);
-      }
-      return;
-    }
-    if (typeof value !== "object" || seen.has(value)) return;
-    seen.add(value);
-    for (const child of Array.isArray(value) ? value : Object.values(value)) visit(child, depth + 1);
-  }
-
-  visit(record);
-  return chunks.join(" ").toLowerCase();
 }
 
 function classifyTraffic(record) {
@@ -164,46 +138,56 @@ function classifyTraffic(record) {
 }
 
 function detectStages(record) {
-  const text = searchableText(record);
-  const statuses = numericStatuses(record);
-  const paths = collectValues(record, KEY_GROUPS.path).map((value) => value.toLowerCase());
-  const methods = collectValues(record, KEY_GROUPS.method).map((value) => value.toUpperCase());
+  // Free-form log text, client names and URLs must not create payment stages.
+  const { event, funnelStage, mcpJsonRpcMethod: rpc, path, method } = record;
+  const status = Number(record.status ?? record.httpStatus);
+  const ok = status >= 200 && status < 300;
   const stages = new Set();
+  if ((ok && (/(?:agents\.json|llms\.txt|\.well-known|openapi|swagger)/.test(path ?? "")
+      || (path === "/" && ["GET", "HEAD"].includes(method))
+      || ["initialize", "tools/list", "server/discover"].includes(rpc))) ||
+      ["discovery_request", "discovery_success", "runtime_discovery"].includes(event) ||
+      (!Number.isFinite(status) && /^\/\.well-known\//.test(path ?? ""))) stages.add("discovery");
 
-  if (
-    paths.some((value) => /(?:agents\.json|llms\.txt|\.well-known|openapi|swagger)/.test(value)) ||
-    (paths.includes("/") && methods.some((value) => value === "GET" || value === "HEAD") && statuses.some((value) => value >= 200 && value < 300)) ||
-    /(?:"method"\s*:\s*"initialize"|tools\/list|discovery_(?:request|success)|runtime_discovery)/.test(text)
-  ) stages.add("discovery");
-
-  if (paths.some((value) => value.includes("preflight")) || /preflight_(?:request|ready|success|validated)/.test(text)) {
+  const preflight = /^\/preflight\//.test(path ?? "");
+  if (preflight || funnelStage === "preflight_ready" ||
+      ["preflight_request", "preflight_ready", "preflight_success", "preflight_validated"].includes(event)) {
     stages.add("preflight");
   }
+  if (record.validated === true || record.requestIntent === "valid_input" || record.mcpArgumentsValid === true ||
+      ["request_validated", "validation_success", "preflight_ready", "preflight_success"].includes(event) ||
+      (method === "POST" && preflight && ok && record.validated !== false)) stages.add("valid_request");
 
-  if (
-    /(?:request_validated|validation_success|"validated"\s*:\s*true|"requestintent"\s*:\s*"valid_input"|"mcpargumentsvalid"\s*:\s*true|preflight_(?:ready|success))/.test(text) ||
-    (methods.includes("POST") && paths.some((value) => value.includes("preflight")) && statuses.some((value) => value >= 200 && value < 300))
-  ) stages.add("valid_request");
-
-  if (statuses.includes(402) || /(?:payment required|challenge_402|payment_challenge|mcp_x402_challenge|"mcpchallengeissued"\s*:\s*true)/.test(text)) stages.add("challenge_402");
-  if (/(?:payment-signature|x-payment|payment_signature|signature_received|payment_payload_received|"paymentsignaturepresent"\s*:\s*true|"mcppaymentpayloadpresent"\s*:\s*true)/.test(text)) {
+  const submitted = record.mcpPaymentPayloadPresent === true || record.paymentSignaturePresent === true;
+  if (!submitted && (status === 402 || record.mcpChallengeIssued === true ||
+      ["challenge_402", "payment_challenge", "mcp_payment_challenge"].includes(event))) stages.add("challenge_402");
+  if (submitted || ["payment_signature_received", "payment_payload_received", "signature_received"].includes(event)) {
     stages.add("payment_signature");
   }
-  if (/(?:payment_verified\b|payment_verification_(?:success|confirmed)\b|settlement_(?:success|confirmed)\b|payment_settled\b|"paymentverified"\s*:\s*true|"mcppaymentverified"\s*:\s*true)/.test(text)) {
-    stages.add("payment_verification");
-  }
-  if (/(?:execution_(?:started|success|failed)|tool_execution|executing_tool|tool_call_started|"executionstartedat"\s*:\s*\d+|"mcpexecutionsucceeded"\s*:\s*(?:true|false))/.test(text)) stages.add("execution");
-  if (/(?:delivery_success|request_succeeded|tool_success|execution_success|final_success|"funnelstage"\s*:\s*"(?:paid_success|mcp_paid_success)"|"(?:paymentoutcome|mcppaymentoutcome)"\s*:\s*"settled")/.test(text)) stages.add("success");
-  const cosmeticMissingAsset = paths.includes("/favicon.ico") && statuses.length > 0 && statuses.every((value) => value === 404);
-  if ((!cosmeticMissingAsset && statuses.some((value) => value >= 400 && value !== 402)) || /(?:final_error|execution_failed|delivery_error|request_failed|paid_retry_error|verification_failed|mcp_pre_payment_rejection|mcp_(?:settlement|execution)_error)/.test(text)) {
+  if (record.paymentVerified === true || record.mcpPaymentVerified === true ||
+      ["payment_verified", "mcp_payment_verified", "payment_verification_success",
+        "payment_verification_confirmed"].includes(event)) stages.add("payment_verification");
+  if (record.mcpToolName !== "preview_verification" && (
+      record.executionStarted === true || typeof record.executionSucceeded === "boolean" ||
+      typeof record.mcpExecutionSucceeded === "boolean" ||
+      ["execution_started", "execution_success", "execution_failed", "mcp_execution_started",
+        "mcp_execution_finished", "tool_execution", "tool_call_started"].includes(event))) stages.add("execution");
+  if (record.paymentSettlementSucceeded === true || record.mcpSettlementSucceeded === true ||
+      (event === "mcp_payment_settled" && record.settlementSucceeded === true)) stages.add("settlement");
+  if (paidResponseFinished(record)) stages.add("success");
+  const cosmetic = path === "/favicon.ico" && status === 404;
+  if ((!cosmetic && status >= 400 && status !== 402) ||
+      record.paymentSettlementSucceeded === false || record.mcpSettlementSucceeded === false ||
+      record.mcpArgumentsValid === false || record.mcpArgumentIssue ||
+      ["request_aborted", "request_parse_error", "execution_failed", "delivery_error", "request_failed",
+        "mcp_payment_verification_failed", "mcp_payment_settlement_failed", "mcp_pre_payment_rejection"].includes(event) ||
+      ["paid_retry_error", "mcp_pre_payment_rejection", "mcp_payment_verification_failed",
+        "mcp_settlement_error", "mcp_execution_error"].includes(funnelStage) ||
+      ["verification_failed", "execution_failed", "settlement_failed"].includes(record.mcpPaymentOutcome ?? record.paymentOutcome)) {
     stages.add("error");
   }
-  const acceptedFeedback = /(?:conversion_feedback|feedback_(?:received|stored|submitted))/.test(text);
-  const successfulFeedbackRequest =
-    paths.some((value) => value.includes("/feedback")) &&
-    statuses.some((value) => value >= 200 && value < 300);
-  if (acceptedFeedback || successfulFeedbackRequest) stages.add("feedback");
-
+  if (["conversion_feedback", "feedback_received", "feedback_stored", "feedback_submitted"].includes(event) ||
+      (path === "/feedback" && method === "POST" && ok)) stages.add("feedback");
   return [...stages];
 }
 
@@ -362,7 +346,7 @@ function reconstructJourneys(events, sessionMinutes = 30) {
 
     journey.lastTimestamp = event.timestamp;
     journey.lastTimestampMs = timestampMs;
-    if (journey.category === "unknown" && event.category !== "unknown") journey.category = event.category;
+    journey.category = preferredCategory([journey.category, event.category]);
     for (const [field, value] of Object.entries(event.identity)) {
       if (!journey.identity[field] && value) journey.identity[field] = value;
     }
@@ -372,7 +356,8 @@ function reconstructJourneys(events, sessionMinutes = 30) {
 
   return [...buckets.values()].flat().map((journey) => {
     const stages = FUNNEL_STAGES.filter((stage) => journey.stages.has(stage));
-    const stoppingCandidates = stages.filter((stage) => stage !== "challenge_402" || stages.includes("valid_request"));
+    const lastStage = journey.events.flatMap(event => event.stages)
+      .filter(stage => stage !== "challenge_402" || stages.includes("valid_request")).at(-1);
     return {
       id: journey.id,
       category: journey.category,
@@ -380,7 +365,7 @@ function reconstructJourneys(events, sessionMinutes = 30) {
       lastTimestamp: journey.lastTimestamp,
       identity: journey.identity,
       stages,
-      stoppedAt: stoppingCandidates.at(-1) ?? "unclassified",
+      stoppedAt: lastStage ?? "unclassified",
       eventCount: journey.events.length,
       events: journey.events,
     };
@@ -439,7 +424,9 @@ function summarizeJourneys(journeys) {
     reachedPaymentChallenge: funnel.challenge_402,
     signedPayment: funnel.payment_signature,
     verifiedPayment: funnel.payment_verification,
-    completedPurchases: funnel.success,
+    paidResponseJourneys: funnel.success,
+    // Neither server finish nor a browser user agent establishes a sale.
+    completedPurchases: null,
     feedbackJourneys: funnel.feedback,
     allFeedbackJourneys: journeys.filter((journey) => journey.stages.includes("feedback")).length,
     funnel,
@@ -454,14 +441,34 @@ function splitPhysicalLines(text) {
   return lines;
 }
 
+// Intended for a complete application stream. With an HTTP-only export
+// the second source is absent and the comparison is inconclusive.
+function archiveWarnings(mcp, files, appRequests) {
+  const c = mcp.coverage, warnings = [];
+  if (files.some(f => f.invalidLines || f.timelessValidLinesExcluded)) warnings.push("unparsed_lines");
+  if (!appRequests) warnings.push("no_application_requests");
+  if (c.postMissingRpcField) warnings.push("missing_rpc_field");
+  if (c.missingChallengeFlag) warnings.push("missing_challenge_flag");
+  if (mcp.missingHandlerFlag) warnings.push("missing_preview_handler_flag");
+  if ((c.lifecycleChallenges || c.challengeFlags) && c.challengeComparison !== "aligned") {
+    warnings.push("check_challenge_pairing");
+  }
+  return warnings;
+}
+
 export async function analyzeFiles(filePaths, options = {}) {
   if (!Array.isArray(filePaths) || filePaths.length === 0) throw new Error("At least one NDJSON file is required.");
   const sinceMs = options.since ? Date.parse(options.since) : Number.NEGATIVE_INFINITY;
   if (options.since && !Number.isFinite(sinceMs)) throw new Error(`Invalid --since timestamp: ${options.since}`);
+  const untilMs = options.until ? Date.parse(options.until) : Infinity;
+  if (options.until && !Number.isFinite(untilMs)) throw new Error("Invalid --until timestamp");
+  if (sinceMs >= untilMs) throw new Error("--until must be later than --since");
 
   const files = [];
   const events = [];
   const mcpRows = [];
+  let appRequests = 0;
+  let observedThrough = -Infinity;
 
   for (const filePath of filePaths) {
     const source = await readFile(filePath, "utf8");
@@ -479,6 +486,7 @@ export async function analyzeFiles(filePaths, options = {}) {
       analyzedFirstTimestamp: null,
       analyzedLastTimestamp: null,
       beforeSinceLines: 0,
+      atOrAfterUntilLines: 0,
       timelessValidLinesExcluded: 0,
       invalidLineNumbers: [],
     };
@@ -493,7 +501,7 @@ export async function analyzeFiles(filePaths, options = {}) {
 
       let record;
       try {
-        record = JSON.parse(line);
+        record = normalizeRailwayRecord(JSON.parse(line));
         stats.validJsonLines += 1;
       } catch {
         stats.invalidLines += 1;
@@ -512,19 +520,26 @@ export async function analyzeFiles(filePaths, options = {}) {
 
       const timestampMs = Date.parse(timestamp);
       const isRailwayHttpRecord = hasTopLevelKey(record, ["httpStatus", "clientUa", "edgeRegion"]);
-      if (!isRailwayHttpRecord && timestampMs >= sinceMs - 600_000) {
-        const row = record.event ? record : embeddedObjects(record.message)[0];
-        if (row?.event === "conversion_feedback" ||
-            (row?.event === "http_request" && row.path === "/mcp")) {
-          mcpRows.push({ ...row, timestamp });
+      if (!isRailwayHttpRecord && record.event) {
+        observedThrough = Math.max(observedThrough, timestampMs + 1);
+        if (timestampMs >= sinceMs - 600_000 && timestampMs <= untilMs + 600_000 &&
+            (["conversion_feedback", "mcp_payment_challenge", "request_aborted",
+              "request_parse_error"].includes(record.event) ||
+            (record.event === "http_request" && ["/mcp", "/analyze", "/verify-conditions"].includes(record.path)))) {
+          mcpRows.push({ ...record, timestamp, trafficCategory: classifyTraffic(record) });
         }
       }
       if (timestampMs < sinceMs) {
         stats.beforeSinceLines += 1;
         continue;
       }
+      if (timestampMs >= untilMs) {
+        stats.atOrAfterUntilLines++;
+        continue;
+      }
 
       stats.analyzedLines += 1;
+      if (!isRailwayHttpRecord && record.event === "http_request") appRequests++;
       if (!stats.analyzedFirstTimestamp || timestampMs < Date.parse(stats.analyzedFirstTimestamp)) stats.analyzedFirstTimestamp = timestamp;
       if (!stats.analyzedLastTimestamp || timestampMs > Date.parse(stats.analyzedLastTimestamp)) stats.analyzedLastTimestamp = timestamp;
       events.push({
@@ -548,23 +563,33 @@ export async function analyzeFiles(filePaths, options = {}) {
   correlation.reclassifiedAutomatedBrowserRequests = reclassifyAutomatedBrowserTraffic(events);
   const journeys = reconstructJourneys(events, options.sessionMinutes ?? 30);
 
+  const totalLinesRead = files.reduce((sum, f) => sum + f.totalLines, 0);
+  const nonEmptyLines = files.reduce((sum, f) => sum + f.totalLines - f.emptyLines, 0);
+  const timestampedLines = files.reduce((sum, f) => sum + f.timestampedLines, 0);
+  const mcp = summarizeMcp(mcpRows, sinceMs, untilMs, observedThrough);
   return {
     generatedAt: new Date().toISOString(),
     analyzedSince: options.since ?? null,
+    analyzedUntilExclusive: options.until ?? null,
     coverage: {
       filesAnalyzed: files.length,
-      totalLinesRead: files.reduce((sum, file) => sum + file.totalLines, 0),
-      coveragePercent: 100,
-      files,
+      totalLinesRead, nonEmptyLines, timestampedLines,
+      applicationRequestLines: appRequests,
+      archiveWarnings: archiveWarnings(mcp, files, appRequests),
+      coveragePercent: nonEmptyLines ? 100 * timestampedLines / nonEmptyLines : null,
+      files: options.summaryOnly ? files.map(({ file, ...stats }) => stats) : files,
     },
     summary: {
       ...summarizeJourneys(journeys),
-      mcp: summarizeMcp(mcpRows, sinceMs),
+      mcp,
       requests: summarizeRequests(events),
       correlation,
     },
-    journeys,
+    ...(!options.summaryOnly && { journeys }),
     limitations: [
+      "Coverage measures timestamped non-empty input lines. Check source continuity and truncation separately.",
+      "A paid response finished on the server is not proof of receipt or an independent purchase.",
+      "No observed submission is relative to available logs. A missing event does not establish a motive.",
       "A potentially external journey is not proof of a distinct human visitor.",
       "Server-generated journey IDs are request correlation identifiers, not stable human identities.",
       "A 402 challenge without a validated request is not counted as purchase intent.",
@@ -575,13 +600,16 @@ export async function analyzeFiles(filePaths, options = {}) {
 }
 
 function helpText() {
-  return `Usage: node scripts/analyze-railway-ndjson.mjs [options] <file...>\n\nOptions:\n  --since <ISO-8601>       Analyze events at or after this timestamp\n  --session-minutes <n>    Temporal grouping window (default: 30)\n  --out <path>             Write the JSON report to a file\n  --pretty                 Pretty-print JSON\n  --help                   Show this help\n`;
+  return `Usage: node scripts/analyze-railway-ndjson.mjs [options] <file...>\n\nOptions:\n  --since <ISO-8601>       Analyze events at or after this timestamp\n  --until <ISO-8601>       Exclude later events except ten minutes of follow-up\n  --summary-only           Omit journey identifiers, per-event details and file names\n  --check-archive          Aggregate only. Exit 2 on archive warnings (full app stream)\n  --session-minutes <n>    Temporal grouping window (default: 30)\n  --out <path>             Write the JSON report to a file\n  --pretty                 Pretty-print JSON\n  --help                   Show this help\n`;
 }
 
 async function main() {
   const { values, positionals } = parseArgs({
     options: {
       since: { type: "string" },
+      until: { type: "string" },
+      "summary-only": { type: "boolean", default: false },
+      "check-archive": { type: "boolean", default: false },
       "session-minutes": { type: "string", default: "30" },
       out: { type: "string" },
       pretty: { type: "boolean", default: false },
@@ -598,13 +626,17 @@ async function main() {
   const sessionMinutes = Number.parseInt(values["session-minutes"], 10);
   if (!Number.isInteger(sessionMinutes) || sessionMinutes < 1) throw new Error("--session-minutes must be a positive integer.");
 
-  const report = await analyzeFiles(positionals, { since: values.since, sessionMinutes });
+  const report = await analyzeFiles(positionals, {
+    since: values.since, until: values.until, sessionMinutes,
+    summaryOnly: values["summary-only"] || values["check-archive"],
+  });
   const json = `${JSON.stringify(report, null, values.pretty ? 2 : 0)}\n`;
   if (values.out) await writeFile(values.out, json, "utf8");
   else process.stdout.write(json);
+  if (values["check-archive"] && report.coverage.archiveWarnings.length) process.exitCode = 2;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
     process.stderr.write(`railway-log-analyzer: ${error.message}\n`);
     process.exitCode = 1;
