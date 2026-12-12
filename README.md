@@ -551,8 +551,11 @@ on the execution and request events. Count each request once. An
 `[execution_failed]` response tells the reference MCP client which step
 failed. Verify settlement separately before any retry.
 
-On each Railway production start, a single read-only model metadata request
-emits `openai_model_check`. Catalogue access does not establish permission to
+On each Railway production start, a read-only model metadata check
+emits `openai_model_check`. Only on a 404, one extra GET compares the
+configured ID with the list endpoint. It records availability flags for a
+fixed shortlist of public IDs, never the full list, and never switches models.
+Catalogue access does not establish permission to
 generate text or available credit. This check never invokes a tool, signs
 a payment or requests a generation. Never infer a zero balance from HTTP 429
 alone or record provider error bodies, prompts or credentials.

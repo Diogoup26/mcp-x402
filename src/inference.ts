@@ -70,14 +70,36 @@ export function requireAnswer(response: {
 // Read-only startup check. The model catalogue has separate permissions
 // from inference. A positive result is never a successful generation.
 export async function inspectModel(client: () => Pick<OpenAI, "models">, model: string) {
+  const options = { maxRetries: 0, timeout: 10_000, fetchOptions: { redirect: "error" as const } };
   try {
-    const result = await client().models.retrieve(model, {
-      maxRetries: 0, timeout: 10_000, fetchOptions: { redirect: "error" },
-    });
+    const result = await client().models.retrieve(model, options);
     const matched = result.object === "model" && result.id === model;
     return { category: matched ? "model_visible" : "model_unconfirmed", httpStatus: 200 };
   } catch (error) {
     const { category, httpStatus } = inferenceFailure(error);
-    return { category, httpStatus };
+    if (httpStatus !== 404) return { category, httpStatus };
+    // A generic 404 does not establish that the account lacks this model.
+    // Compare the list endpoint, without serializing the tenant's catalogue.
+    const lookup = { category, httpStatus, requestIdPresent: !!fields(error).requestID };
+    try {
+      const { data } = await client().models.list(options);
+      if (!Array.isArray(data) || data.some(entry => !entry || typeof entry.id !== "string")) {
+        return { ...lookup, catalogue: "invalid_list" };
+      }
+      const ids = new Set(data.map(entry => entry.id));
+      return {
+        ...lookup, catalogue: ids.size ? "readable" : "empty",
+        configuredListed: ids.has(model),
+        luna: ids.has("gpt-6-luna"),
+        datedLuna: data.some(entry => /^gpt-6-luna-\d{4}-\d{2}-\d{2}$/.test(entry.id)),
+        terra: ids.has("gpt-6.1-terra"), sol: ids.has("gpt-6.2-sol"),
+        nano54: ids.has("gpt-5.4-nano"), mini54: ids.has("gpt-5.4-mini"),
+        mini41: ids.has("gpt-4.1-mini"), mini4o: ids.has("gpt-4o-mini"),
+        legacyMini: ids.has("gpt-5-mini"),
+      };
+    } catch (problem) {
+      const failure = inferenceFailure(problem);
+      return { ...lookup, catalogue: failure.category, catalogueStatus: failure.httpStatus };
+    }
   }
 }
