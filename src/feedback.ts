@@ -35,13 +35,31 @@ export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
 export type FeedbackStage = (typeof FEEDBACK_STAGES)[number];
 export type FeedbackIntent = (typeof FEEDBACK_INTENTS)[number];
 
+export const MCP_DIAGNOSTICS = [
+  "mcp_output_schema", "mcp_version", "mcp_header_mismatch",
+] as const;
+export type McpDiagnostic = (typeof MCP_DIAGNOSTICS)[number];
+
+export function mcpClientDiagnostic(error: unknown): McpDiagnostic | undefined {
+  if (!(error instanceof Error) || !("code" in error)) return;
+  if (error.code === -32022) return "mcp_version";
+  if (error.code === -32020) return "mcp_header_mismatch";
+  if (error.code === -32602 && error.message.includes(
+    "Structured content does not match the tool's output schema",
+  )) return "mcp_output_schema";
+}
+
 export const conversionFeedbackInput = z.object({
   journeyId: z.string().regex(JOURNEY_ID_PATTERN),
   reason: z.enum(FEEDBACK_REASONS),
   stage: z.enum(FEEDBACK_STAGES).optional(),
   intent: z.enum(FEEDBACK_INTENTS).optional(),
   automatic: z.boolean().optional(),
-}).strict();
+  diagnostic: z.enum(MCP_DIAGNOSTICS).optional(),
+}).strict().refine(
+  input => !(input.automatic || input.diagnostic) || input.reason === "integration_error",
+  "O diagnóstico técnico e o envio automático exigem integration_error.",
+);
 
 export type FeedbackOptions = {
   reason?: FeedbackReason;
@@ -57,6 +75,7 @@ type FeedbackRequest = {
   stage?: FeedbackStage | undefined;
   intent?: FeedbackIntent | undefined;
   automatic?: boolean | undefined;
+  diagnostic?: McpDiagnostic | undefined;
 };
 
 function isAllowed<T extends readonly string[]>(
@@ -177,6 +196,7 @@ export async function sendFeedback(input: FeedbackRequest): Promise<void> {
       ...(input.stage ? { stage: input.stage } : {}),
       ...(input.intent ? { intent: input.intent } : {}),
       ...(input.automatic ? { automatic: true } : {}),
+      ...(input.diagnostic ? { diagnostic: input.diagnostic } : {}),
     }),
     signal: AbortSignal.timeout(15_000),
   });
@@ -195,6 +215,7 @@ export async function trySendAutomaticIntegrationFeedback(input: {
   userAgent: string;
   stage: FeedbackStage;
   intent?: FeedbackIntent;
+  diagnostic?: McpDiagnostic | undefined;
 }): Promise<boolean> {
   try {
     await sendFeedback({

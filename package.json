@@ -15,6 +15,7 @@
     "mcp:consult": "node --env-file=.env.test ./dist/mcp-buyer.js consultar_ia",
     "mcp:verify": "node --env-file=.env.test ./dist/mcp-buyer.js verificar_condicoes",
     "logs:analyze": "node ./scripts/analyze-railway-ndjson.mjs",
+    "test:mcp": "npm run build && node --test ./scripts/mcp-clients.test.mjs",
     "test:logs": "node --test ./scripts/analyze-railway-ndjson.test.mjs"
   },
   "keywords": [

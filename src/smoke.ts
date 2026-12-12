@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 
 const SERVICE_VERSION = "1.2.12";
 const SERVICE_URL = (
@@ -106,7 +107,7 @@ async function main(): Promise<void> {
   );
   const discoveryBody = await discovery.json() as {
     endpoints?: unknown[];
-    feedback?: { endpoint?: unknown; reasons?: unknown; intents?: unknown };
+    feedback?: { endpoint?: unknown; reasons?: unknown; intents?: unknown; diagnostics?: unknown[] };
     continuation?: {
       analyze?: { steps?: unknown[] };
       mcp?: { automaticClient?: unknown; steps?: unknown[] };
@@ -119,6 +120,7 @@ async function main(): Promise<void> {
   );
   assert(
     discoveryBody.feedback?.endpoint === `${SERVICE_URL}/feedback` &&
+      discoveryBody.feedback.diagnostics?.includes("mcp_output_schema") &&
       Array.isArray(discoveryBody.feedback.reasons) &&
       Array.isArray(discoveryBody.feedback.intents),
     "Discovery x402 sem metadata completa de feedback",
@@ -481,7 +483,7 @@ async function main(): Promise<void> {
       typeof tool === "object" &&
       (tool as { name?: unknown }).name === "verificar_condicoes",
   ) as {
-    outputSchema?: { required?: unknown[] };
+    outputSchema?: { type: "object"; $schema?: string; anyOf?: { required?: string[] }[] };
     annotations?: {
       readOnlyHint?: unknown;
       destructiveHint?: unknown;
@@ -489,10 +491,15 @@ async function main(): Promise<void> {
     };
   } | undefined;
   assert(
-    Array.isArray(verificationTool?.outputSchema?.required) &&
-      verificationTool.outputSchema.required.includes("pageHash") &&
-      verificationTool.outputSchema.required.includes("decisao"),
-    "Ferramenta de verificação sem outputSchema estruturado",
+    verificationTool?.outputSchema?.type === "object" &&
+      verificationTool.outputSchema.$schema === "http://json-schema.org/draft-07/schema#" &&
+      verificationTool.outputSchema.anyOf?.some(({ required }) =>
+        required?.includes("pageHash") && required.includes("decisao"),
+      ) &&
+      verificationTool.outputSchema.anyOf.some(({ required }) =>
+        required?.includes("x402Version") && required.includes("accepts"),
+      ),
+    "O outputSchema deve descrever a verificação e o pedido de pagamento",
   );
   assert(
     verificationTool?.annotations?.readOnlyHint === true &&
@@ -591,6 +598,7 @@ async function main(): Promise<void> {
   const toolChallengeBody = await parseMcpResponse(toolChallenge);
   const toolChallengeResult = toolChallengeBody.result as {
     isError?: unknown;
+    content?: { type?: string; text?: string }[];
     structuredContent?: {
       accepts?: unknown[];
       resource?: { url?: unknown };
@@ -606,6 +614,13 @@ async function main(): Promise<void> {
     };
   } | undefined;
   assert(toolChallengeResult?.isError === true, "Tool paga não exigiu pagamento");
+  const validate = new AjvJsonSchemaValidator().getValidator(verificationTool.outputSchema);
+  assert(
+    validate(toolChallengeResult.structuredContent).valid &&
+      toolChallengeResult.content?.[0]?.type === "text" &&
+      toolChallengeResult.content[0].text === JSON.stringify(toolChallengeResult.structuredContent),
+    "O cliente MCP não consegue validar ou ler o pedido de pagamento x402",
+  );
   assert(
     Array.isArray(toolChallengeResult.structuredContent?.accepts),
     "Desafio MCP sem requisitos x402",
