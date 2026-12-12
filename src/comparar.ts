@@ -1,8 +1,9 @@
 import OpenAI from "openai";
+import { DEFAULT_OPENAI_MODEL } from "./openai-model.js";
 
 const OLLAMA_URL = "http://127.0.0.1:11434/api/chat";
 const OLLAMA_MODEL = "qwen3:4b";
-const OPENAI_MODEL = process.env.OPENAI_MODEL ?? "gpt-5-mini";
+const OPENAI_MODEL = process.env.OPENAI_MODEL ?? DEFAULT_OPENAI_MODEL;
 
 type OllamaResponse = {
   message?: {
