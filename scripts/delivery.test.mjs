@@ -170,8 +170,13 @@ test("reference buyers against loopback with isolated facilitator, page and mode
 test("both transports stop before settlement on incomplete provider output", { timeout: 45000 },
   t => exerciseBuyers(t, true));
 
+test("both transports block a contradicted claim after verification, before settlement", { timeout: 45000 },
+  t => exerciseBuyers(t, false, true));
+
 // A fresh loopback server and fixture state for each scenario.
-async function exerciseBuyers(t, partial) {
+async function exerciseBuyers(t, partial, contradicted = false) {
+  const condition = contradicted ? "Envio gratuito" : "Warranty";
+  const evidence = contradicted ? "O envio custa 7 euros" : "Warranty for twelve months";
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
   const env = process.env, argv = process.argv, exit = process.exitCode;
   const nativeFetch = globalThis.fetch, listen = http.Server.prototype.listen, lookup = dns.lookup;
@@ -248,7 +253,7 @@ async function exerciseBuyers(t, partial) {
       payments++;
       return Response.json({ ...settlement, payer });
     }
-    if (url.href === example) return new Response("<title>Example</title><main>" + "Warranty for twelve months. ".repeat(5) + "</main>",
+    if (url.href === example) return new Response("<title>Example</title><main>" + (evidence + ". ").repeat(5) + "</main>",
       { headers: { "Content-Type": "text/html" } });
     if (url.href === "https://api.openai.com/v1/models/test-model") {
       assert.equal(init.method.toUpperCase(), "GET");
@@ -260,8 +265,8 @@ async function exerciseBuyers(t, partial) {
       if (failAi) return Response.json({error:{code:"invalid_api_key",message:"private-provider-details"}},
         {status:401});
       const text = JSON.parse(init.body).max_output_tokens === 1800 ? JSON.stringify({
-        decisao: "confirmado", condicoes: [{ condicao: "Warranty", estado: "confirmada",
-          prova: "Warranty for twelve months", explicacao: "Shown" }], resumo: "Yes",
+        decisao: "confirmado", condicoes: [{ condicao: condition, estado: "confirmada",
+          prova: evidence, explicacao: "Shown" }], resumo: "Yes",
       }) : "Example warranty";
       // Even a syntactically valid JSON object may be flagged incomplete by the provider.
       return Response.json({ object: "response", id: "local", status: partial ? "incomplete" : "completed",
@@ -286,26 +291,28 @@ async function exerciseBuyers(t, partial) {
   const fixtures = [
     ["mcp-buyer", ["consultar_ia", "Sample"]],
     ["mcp-buyer", ["analisar_url", example, "Summarize"]],
-    ["mcp-buyer", ["verificar_condicoes", example, "Warranty"]],
+    ["mcp-buyer", ["verificar_condicoes", example, condition]],
     ["buyer", [example, "Summarize"]],
-    ["verify-buyer", [example, "Warranty"]],
+    ["verify-buyer", [example, condition]],
   ];
-  if (partial) {
-    for (const [file, args] of fixtures) {
+  if (partial || contradicted) {
+    const attempts = contradicted ? fixtures.filter(([, args]) => args.includes(condition)) : fixtures;
+    assert.equal(attempts.length, contradicted ? 2 : 5);
+    for (const [file, args] of attempts) {
       process.env.X402_CONFIRM_DELIVERY = "1";
       process.argv = ["node", file, ...args];
       await import("../dist/" + file + ".js?partial=" + randomUUID());
       process.exitCode = exit;
     }
-    assert.equal(executions, fixtures.length);
+    assert.equal(executions, attempts.length);
     assert.equal(payments, 0);
     assert.equal(posts.length, 0);
     const requests = rows.filter(r => r.event === "http_request" &&
       (r.mcpPaymentVerified === true || r.paymentVerified === true));
-    assert.equal(requests.length, fixtures.length);
+    assert.equal(requests.length, attempts.length);
     for (const r of requests) {
       assert.equal(r.mcpExecutionSucceeded ?? r.executionSucceeded, false);
-      assert.equal(r.mcpExecutionErrorCategory ?? r.executionErrorCategory, "ai_output_limit");
+      assert.equal(r.mcpExecutionErrorCategory ?? r.executionErrorCategory, contradicted ? "invalid_evidence" : "ai_output_limit");
       if (r.path === "/mcp") assert.equal(r.mcpSettlementAttempted, false);
       else assert.equal(r.status, 502);
     }

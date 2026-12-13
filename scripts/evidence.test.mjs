@@ -3,6 +3,7 @@ import test from "node:test";
 import { verificationDecisionSchema } from "../dist/paid-results.js";
 import { load } from "cheerio";
 import { checkEvidence, verificationText } from "../dist/evidence.js";
+import { explicitVerdict } from "../dist/explicit-claims.js";
 
 // Synthetic cases. Each row has an independent requirement and five source
 // excerpts, labelled by hand. The labels never enter the page or the request.
@@ -126,6 +127,7 @@ test("standalone availability claims cannot reverse an explicit stock status", (
   for (const [yes, no] of [
     ["In stock now", "Sold out"], ["The product is in stock.", "Out of stock."],
     ["Produto em stock", "Esgotado"], ["Em estoque", "Sem estoque"],
+    ["Em stock", "O produto está esgotado."], ["Produto em estoque", "Produto está sem estoque"],
     ["En stock", "Agotado"], ["En stock", "Rupture de stock"],
     ["Auf Lager", "Ausverkauft"],
   ]) {
@@ -142,4 +144,173 @@ test("standalone availability claims cannot reverse an explicit stock status", (
   // Mixed clauses, historical descriptions and unrelated conditions require interpretation.
   assert.doesNotThrow(() => check("In stock", "Previously sold out, now in stock.", "confirmada"));
   assert.doesNotThrow(() => check("The page offers notifications for unavailable products", "Sold out", "confirmada"));
+});
+
+test("a quote cannot omit an adjacent negation about returns or delivery", () => {
+  for (const [condition, fragment, sentence] of [
+    ["Aceita devoluções", "aceita devoluções", "A loja não aceita devoluções."],
+    ["Entrega em Portugal", "entrega em Portugal", "A loja na\u0303o\u00a0entrega em Portugal."],
+    ["Free returns", "free returns", "There are no free returns."],
+    ["Free returns", "free returns", "We do not offer free returns."],
+    ["Ships to Portugal", "ship to Portugal", "We do not ship to Portugal."],
+    ["Ships to Portugal", "ship to Portugal", "We don’t ship to Portugal."],
+    ["Aceita devoluções", "aceita devoluções", "O vendedor (não aceita devoluções)."],
+  ]) {
+    const clipped = result("confirmado", row(condition, "confirmada", fragment));
+    assert.throws(() => checkEvidence(clipped, [condition], sentence), { name: "EvidenceError" });
+    const complete = result("rejeitado", row(condition, "rejeitada", sentence));
+    assert.doesNotThrow(() => checkEvidence(complete, [condition], sentence));
+  }
+});
+
+test("a complete negation, a separate positive occurrence and Portuguese place names remain valid", () => {
+  for (const [condition, fragment, sentence] of [
+    ["Não aceita devoluções", "não aceita devoluções", "A loja não aceita devoluções."],
+    ["Loja B aceita devoluções", "aceita devoluções", "A não aceita devoluções. B aceita devoluções."],
+    ["Recolha no Porto", "Porto", "Recolha no Porto."],
+    ["Entrega em Portugal", "entrega em Portugal", "A loja entrega em Portugal."],
+    ["Ships to Portugal", "ship to Portugal", "We ship to Portugal."],
+    ["Free returns", "free returns", "We offer free returns."],
+  ]) {
+    const valid = result("confirmado", row(condition, "confirmada", fragment));
+    assert.doesNotThrow(() => checkEvidence(valid, [condition], sentence));
+  }
+});
+
+test("a full sentence must agree with the verdict for a directly comparable requirement", () => {
+  for (const [condition, positive, negative] of [
+    ["Aceita devoluções", "A loja aceita devoluções.", "A loja não aceita devoluções."],
+    ["Entrega em Portugal", "We ship to Portugal.", "A loja não entrega em Portugal."],
+    ["Ships to Portugal", "The seller ships to Portugal.", "We do not ship to Portugal."],
+    ["Free returns", "We offer free returns.", "There are no free returns."],
+    ["Não aceita devoluções", "Não aceitamos devoluções", "Aceitamos devoluções."],
+    ["Preço máximo de 50 euros", "O preço é 50,00 €.", "Preço 50,01 EUR."],
+    ["Maximum price of 20.25 EUR", "Price: 20.24 EUR", "O preço é 65 euros."],
+    ["Garantia mínima de 24 meses", "Garantia de 2 anos.", "Garantia de 12 meses."],
+    ["Warranty at least 1 year", "12-month warranty", "Warranty of 11 months."],
+    ["Prazo de devolução de pelo menos 30 dias", "Return window: 30 days", "O prazo de devolução é de 7 dias."],
+  ]) {
+    for (const [proof, truth] of [[positive, true], [negative, false]]) {
+      assert.equal(explicitVerdict(condition, proof), truth, condition);
+      for (const status of ["confirmada", "rejeitada"]) {
+        const check = () => checkEvidence(result(overall[status], row(condition, status, proof)), [condition], proof);
+        if ((status === "confirmada") === truth) assert.doesNotThrow(check);
+        else assert.throws(check, {name:"EvidenceError"});
+      }
+    }
+  }
+});
+
+test("different subjects, currencies, ambiguous periods and qualifications cannot settle a direct comparison", () => {
+  for (const [condition, proof] of [
+    ["Entrega em Portugal", "We do not ship to Spain."],
+    ["Entrega em Portugal", "Não entregamos em Portugal aos domingos."],
+    ["Free returns", "We accept returns."],
+    ["Aceita devoluções", "Não aceita devoluções gratuitas."],
+    ["Free returns", "No free returns for customers abroad."],
+    ["Garantia mínima de 24 meses", "Garantia de 12 meses para baterias."],
+    ["Garantia mínima de 24 meses", "Garantia até 36 meses."],
+    ["Preço máximo de 50 euros", "Preço 55 USD"],
+    ["Preço máximo de 50 euros", "Preço: 1.000 EUR"],
+    ["Preço máximo de 50 euros", "Preço de 50 € por mês."],
+    ["Devolução em 30 dias", "O prazo de devolução é de 7 dias."],
+    ["Return window of at least 30 days", "Return window: 7 business days."],
+  ]) assert.equal(explicitVerdict(condition, proof), null);
+});
+
+test("commercial terms are checked in both directions, including exact limits", () => {
+  for (const [condition, positive, negative] of [
+    ["Entrega em França", "A loja envia para França.", "Não enviamos para França."],
+    ["Preço até 65 EUR", "Preço: 63,25 euros.", "O preço é 65,01 EUR."],
+    ["Garantia de pelo menos 3 anos", "Garantia: 36 meses.", "Garantia: 35 meses."],
+    ["Free returns", "We offer free returns.", "We don’t offer free returns."],
+    ["Produto em stock", "Produto em stock.", "Produto está sem stock."],
+    ["Return window of at least 14 days", "Return window: 21 days", "Return window: 13 days"],
+    ["Envio gratuito", "O envio é gratuito.", "O envio custa 7 euros."],
+    ["Entrega nos Açores", "Enviamos para os Açores.", "Não enviamos para os Açores."],
+    ["Tem garantia de dois anos", "A garantia dura dois anos.", "A garantia dura só um ano."],
+    ["Entrega em 48 horas ou menos", "A entrega demora 36 horas.", "A entrega demora 72 horas."],
+    ["O preço inclui IVA", "IVA incluído.", "Ao preço acresce o IVA."],
+    ["O artigo está disponível para compra", "Pode comprar agora.", "As vendas deste artigo foram suspensas."],
+    ["Portes grátis", "Portes: 0,00 €", "Os portes custam 0,01 EUR."],
+    ["Delivery within 2 days", "Delivery takes 48 hours.", "Delivery takes 49 hours."],
+    ["VAT included", "O preço inclui o IVA.", "IVA não incluído."],
+    ["Envio gratuito", "Shipping costs 0 EUR.", "Shipping is not free."],
+    ["Entrega na Madeira", "Enviamos para a Madeira.", "Não enviamos para a Madeira."],
+    ["Garantia mínima de 2 anos", "Two-year warranty", "Warranty lasts one year."],
+    ["Available for purchase", "Buy now.", "Sales are suspended."],
+  ]) {
+    for (const [proof, truth] of [[positive, true], [negative, false]]) {
+      for (const status of ["confirmada", "rejeitada"]) {
+        const check = () => checkEvidence(result(overall[status], row(condition, status, proof)), [condition], proof);
+        if ((status === "confirmada") === truth) assert.doesNotThrow(check, condition);
+        else assert.throws(check, {name:"EvidenceError"}, condition + " / " + proof);
+      }
+    }
+  }
+});
+
+test("incomplete quotes omit exclusions, negations or shipping thresholds", () => {
+  for (const [condition, fragment, page] of [
+    ["Free returns", "Free returns", "Free returns are not available."],
+    ["Entrega em Portugal", "Entrega em Portugal", "Entrega em Portugal, exceto nas ilhas."],
+    ["Envio gratuito", "Envio gratuito", "Envio gratuito apenas para compras acima de 50 €."],
+    ["IVA incluído", "IVA", "Valores sem IVA."],
+    ["Free shipping", "Free shipping", "Free shipping only for orders over 25 EUR."],
+  ]) {
+    assert.throws(() => checkEvidence(result("confirmado", row(condition, "confirmada", fragment)), [condition], page),
+      {name:"EvidenceError"});
+  }
+  for (const [condition, excerpt] of [
+    ["Entrega na Madeira", "Não enviamos para os Açores."],
+    ["Delivery within two days", "Delivery takes 3 business days."],
+    ["Garantia mínima de dois anos", "Garantia de 12 meses para acessórios."],
+    ["Tem garantia de dois anos", "Garantia de 36 meses."],
+    ["Envio gratuito", "Portes grátis a partir de 100 euros."],
+    ["O preço inclui IVA", "IVA incluído apenas na Europa."],
+  ]) assert.equal(explicitVerdict(condition, excerpt), null);
+});
+
+test("mixed conditions must agree with the overall result", () => {
+  const yes = row("A", "confirmada", "A");
+  const no = row("B", "rejeitada", "B");
+  const unknown = row("C", "incerta", null);
+  const check = (status, ...rows) => checkEvidence(result(status, ...rows), rows.map(r => r.condicao), "A B C");
+  assert.doesNotThrow(() => check("incerto", yes, unknown));
+  assert.doesNotThrow(() => check("rejeitado", yes, no, unknown));
+  assert.throws(() => check("incerto", yes));
+  assert.throws(() => check("incerto", yes, no, unknown));
+});
+
+test("do not narrow positive evidence to just one wording", () => {
+  for (const [condition, proof] of [
+    ["Envio gratuito", "Não cobramos portes."],
+    ["Free shipping", "There is no delivery charge."],
+    ["Entrega nos Açores", "Enviamos para os Açores e Madeira."],
+    ["Ships to Portugal", "Shipping to Portugal is available."],
+    ["O preço inclui IVA", "Todos os preços incluem IVA."],
+    ["IVA incluído", "Preço com IVA."],
+    ["IVA incluído", "Inclui IVA."],
+    ["Aceita devoluções", "Aceitamos devoluções no prazo de 30 dias."],
+    ["Free returns", "Free returns within 30 days."],
+    ["Garantia mínima de 24 meses", "Todos os produtos têm garantia de 3 anos."],
+    ["Preço máximo de 50 euros", "€49.90"],
+    ["Entrega em Portugal", "Entregamos em Portugal continental."],
+  ]) assert.doesNotThrow(() => checkEvidence(result("confirmado", row(condition, "confirmada", proof)), [condition], proof));
+});
+
+test("incompatible price, duration, destination and eligibility cannot confirm a requirement", () => {
+  for (const [condition, proof] of [
+    ["Preço máximo de 50 euros", "55 euros"], ["Preço até 10 euros", "Price: 8 USD"],
+    ["Preço máximo de 50 euros", "Preço de 40 € por mês."],
+    ["Envio gratuito", "Portes grátis apenas para compras de 100 euros."],
+    ["Free returns", "We accept returns."],
+    ["Entrega nos Açores", "Entregamos em Portugal, exceto nos Açores."],
+    ["Entrega na Madeira", "A loja não efetua entregas na Madeira."],
+    ["Entrega nos Açores", "Enviamos para a Madeira."],
+    ["Produto em stock", "Este produto não se encontra em stock."],
+    ["Garantia mínima de 2 anos", "O período de garantia é de 1 ano."],
+    ["Delivery within 2 days", "Delivery takes 2 business days."],
+  ]) assert.throws(() => checkEvidence(result("confirmado", row(condition, "confirmada", proof)), [condition], proof),
+    {name:"EvidenceError"}, proof);
 });
