@@ -1,3 +1,8 @@
+export const VERIFICATION_PURPOSE =
+  "Check offer and warranty terms, return periods, stock, delivery, seller identity and authorization, cancellation fees or policy compliance on one public page. Compare the claims with quoted text." as const;
+export const VERIFICATION_PURPOSE_PT =
+  "Verifique garantia, devolução, stock, entrega, autorização do vendedor e política de cancelamento com citações da página." as const;
+
 export const MCP_TOOL_DESCRIPTIONS = {
   preview_verification:
     "Use this free static preview before paying for verificar_condicoes. Choose offer_terms to inspect warranty, returns and availability; seller_trust to inspect seller identity and authorization; or policy_compliance to inspect required policy terms. It performs no web request, OpenAI call or payment and returns a realistic structured example plus the exact paid next step. PT: Pré-visualização gratuita e estática da verificação.",
@@ -6,7 +11,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   analisar_url:
     "Use to fetch one public HTTP or HTTPS page and return a source-bounded report with summary, facts, risks and recommended actions. The optional objective controls focus but is never evidence. It does not consult other sources; use verificar_condicoes for condition-by-condition decisions. PT: Analisa uma página pública sem usar fontes externas.",
   verificar_condicoes:
-    "Use before an agent trusts, buys or acts to test 1 to 10 explicit conditions against one public HTTP or HTTPS page. Best fits offer and warranty checks, seller identity or authorization checks, and policy compliance checks. Returns confirmed, rejected or uncertain for every condition with textual evidence when available, plus source, verifiedAt, verificationId and pageHash. Missing evidence produces uncertain, not a false confirmation. Use preview_verification first when the buyer needs a free example. PT: Verifica condições com prova auditável.",
+    `Use before an agent trusts, buys or acts. ${VERIFICATION_PURPOSE} Send url and 1 to 10 conditions in condicoes. Each condition gets a confirmed, rejected or uncertain result. The response includes source, verifiedAt, verificationId and pageHash. The page alone cannot establish seller authenticity. Try preview_verification for free. ${VERIFICATION_PURPOSE_PT}`,
 } as const;
 
 export const BAZAAR_TOOL_DESCRIPTIONS = {
@@ -15,7 +20,7 @@ export const BAZAAR_TOOL_DESCRIPTIONS = {
   analisar_url:
     "Use to fetch one public HTTP or HTTPS page and return a source-bounded report with summary, extracted facts, risks and recommended actions. The optional objective controls focus. It does not consult external sources; use verificar_condicoes for per-condition evidence.",
   verificar_condicoes:
-    "Use to test 1 to 10 explicit conditions against one public HTTP or HTTPS page before an agent buys, trusts or acts. Optimized for offer and warranty checks, seller identity or authorization checks, and policy compliance checks. Returns confirmed, rejected or uncertain for each condition with quoted evidence, plus source, verification time, verification ID and page hash. Missing evidence produces uncertain.",
+    `Use for a pre-purchase check. ${VERIFICATION_PURPOSE} Provide url and 1 to 10 conditions in condicoes. Returns confirmed, rejected or uncertain per condition with the source, timestamp, verification ID and page hash. ${VERIFICATION_PURPOSE_PT}`,
 } as const;
 
 export const VERIFICATION_USE_CASES = [

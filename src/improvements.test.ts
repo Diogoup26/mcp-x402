@@ -234,3 +234,15 @@ test("publishes the free static verification demonstration in the README", () =>
   assert.match(readme, /"pageHash"/);
   assert.match(readme, /0\.05[\s\S]*USDC/);
 });
+
+
+test("buyers can distinguish a public-page verification from the static preview", () => {
+  for (const tools of [MCP_TOOL_DESCRIPTIONS, BAZAAR_TOOL_DESCRIPTIONS]) {
+    const text = tools.verificar_condicoes;
+    for (const term of ["return", "stock", "delivery", "authorization", "cancellation",
+      "garantia", "devolução", "entrega", "vendedor", "cancelamento", "condicoes",
+      "quoted text", "uncertain"]) assert.ok(text.includes(term), term);
+    assert.ok(text.includes("1 to 10"));
+    assert.ok(text.includes("one public page"));
+  }
+});
