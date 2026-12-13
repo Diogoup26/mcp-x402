@@ -60,10 +60,16 @@ export function requireAnswer(response: {
   incomplete_details?: { reason?: string | null } | null;
 }): string {
   if (response.status === "failed" || response.error) throw inferenceFailure(response.error);
-  const text = response.output_text?.trim();
-  if (text) return text;
+  // A truncated response may still contain useful-looking text or even valid JSON.
+  // Reject it before the paid handler can return success to the facilitator.
   if (response.incomplete_details?.reason === "max_output_tokens") throw new InferenceFailure("ai_output_limit");
   if (response.incomplete_details?.reason === "content_filter") throw new InferenceFailure("ai_filtered");
+  if (response.incomplete_details != null ||
+      (response.status != null && response.status !== "completed")) {
+    throw new InferenceFailure("ai_upstream");
+  }
+  const text = response.output_text?.trim();
+  if (text) return text;
   throw new InferenceFailure("ai_empty_output");
 }
 
