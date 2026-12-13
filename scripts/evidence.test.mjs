@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { verificationDecisionSchema } from "../dist/paid-results.js";
-import { checkEvidence } from "../dist/evidence.js";
+import { load } from "cheerio";
+import { checkEvidence, verificationText } from "../dist/evidence.js";
 
 // Synthetic cases. Each row has an independent requirement and five source
 // excerpts, labelled by hand. The labels never enter the page or the request.
@@ -58,6 +59,27 @@ test("100 labelled source/condition pairs and 100 absent citations", () => {
   assert.deepEqual(count, { confirmada: 40, rejeitada: 40, incerta: 20 });
 });
 
+test("page excerpts keep visible block breaks without splitting inline words", () => {
+  for (const [markup, proof] of [
+    ["<h1>Oferta</h1><p>Garantia de 12 meses</p><p>Entrega</p>", "Garantia de 12 meses"],
+    ["<ul><li>Returns accepted</li><li>In stock</li><li>New product</li></ul>", "In stock"],
+    ["<table><tr><th>Tipo</th><td>Novo</td></tr><tr><th>Cor</th><td>Azul</td></tr></table>", "Novo"],
+    ["<p>Oferta</p><p>Produto <strong>em</strong> stock.</p>", "Produto em stock."],
+    ["Preços<br>19,99 €<hr>devoluções", "19,99 €"],
+  ]) {
+    const page = verificationText(load("<main>" + markup + "<p>Other terms and conditions apply. Please consult the product and service specifications before purchase.</p></main>"), null, 12000);
+    assert.ok(page.length > 80);
+    assert.doesNotThrow(() => checkEvidence(result("confirmado", row("Item", "confirmada", proof)), ["Item"], page));
+  }
+  const negated = verificationText(load("<main>un<b>available</b></main>"), null, 12000);
+  assert.equal(negated, "unavailable");
+  assert.throws(() => checkEvidence(result("confirmado", row("Item", "confirmada", "available")), ["Item"], negated));
+  assert.equal(verificationText(load(""), "Product <A> costs 10 €", 100), "Product <A> costs 10 €");
+  assert.equal(verificationText(load(""), "Price 50.99 EUR", 8), "Price");
+  assert.equal(verificationText(load(""), "Price 1 200,99 EUR", 8), "Price");
+  assert.equal(verificationText(load(""), "Price 20 EUR", 8), "Price 20");
+});
+
 test("citations cannot cut through a word or a numeric amount", () => {
   const request = ["Condition"];
   const check = (page, proof) => checkEvidence(
@@ -96,6 +118,28 @@ test("supports whitespace and Unicode normalization, preserves condition identit
   }
   assert.throws(() => checkEvidence(result("incerto", row("Price", "incerta", "Price")), ["Price"], source));
   assert.throws(() => checkEvidence(result("rejeitado", a), ["Price"], source));
-  // Exact presence cannot determine if a quote actually supports the label.
-  assert.doesNotThrow(() => checkEvidence(result("confirmado", row("In stock", "confirmada", "Sold out")), ["In stock"], "Sold out"));
+});
+
+test("standalone availability claims cannot reverse an explicit stock status", () => {
+  const check = (condition, proof, status, page = proof) =>
+    checkEvidence(result(overall[status], row(condition, status, proof)), [condition], page);
+  for (const [yes, no] of [
+    ["In stock now", "Sold out"], ["The product is in stock.", "Out of stock."],
+    ["Produto em stock", "Esgotado"], ["Em estoque", "Sem estoque"],
+    ["En stock", "Agotado"], ["En stock", "Rupture de stock"],
+    ["Auf Lager", "Ausverkauft"],
+  ]) {
+    assert.throws(() => check(yes, no, "confirmada"), { name: "EvidenceError" });
+    assert.throws(() => check(no, yes, "confirmada"), { name: "EvidenceError" });
+    assert.throws(() => check(yes, yes, "rejeitada"), { name: "EvidenceError" });
+    assert.doesNotThrow(() => check(yes, no, "rejeitada"));
+    assert.doesNotThrow(() => check(no, no, "confirmada"));
+    assert.doesNotThrow(() => check(yes, yes, "confirmada"));
+  }
+  assert.throws(() => check("In stock", "in stock", "confirmada", "Product not in stock."), { name: "EvidenceError" });
+  assert.throws(() => check("Em stock", "em stock", "confirmada", "Não está em stock."), { name: "EvidenceError" });
+  assert.doesNotThrow(() => check("In stock", "not in stock", "rejeitada"));
+  // Mixed clauses, historical descriptions and unrelated conditions require interpretation.
+  assert.doesNotThrow(() => check("In stock", "Previously sold out, now in stock.", "confirmada"));
+  assert.doesNotThrow(() => check("The page offers notifications for unavailable products", "Sold out", "confirmada"));
 });
