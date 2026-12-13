@@ -33,6 +33,22 @@ test("classifies structured AI failures without copying private provider details
   assert.throws(() => requireAnswer({incomplete_details:{reason:"max_output_tokens"}}), {category:"ai_output_limit"});
 });
 
+test("non-empty partial text cannot turn an unfinished response into a result", () => {
+  for (const [reason, category] of [
+    ["max_output_tokens", "ai_output_limit"], ["content_filter", "ai_filtered"],
+  ]) {
+    for (const status of ["incomplete", undefined]) {
+      assert.throws(() => requireAnswer({
+        status, incomplete_details: { reason }, output_text: "unfinished",
+      }), { category });
+    }
+  }
+  for (const status of ["incomplete", "queued", "cancelled", "in_progress"]) {
+    assert.throws(() => requireAnswer({ status, output_text: "unfinished" }), { category: "ai_upstream" });
+  }
+  assert.equal(requireAnswer({ status: "completed", incomplete_details: null, output_text: " fine " }), "fine");
+});
+
 test("catalogue check only requests metadata once and never requires a response generation", async () => {
   let calls = 0;
   const client = () => ({models:{retrieve:async (model, options) => {
@@ -149,7 +165,13 @@ test("incomplete results, quotes, wrong receipts and redirects never emit confir
   assert.equal(calls, 1);
 });
 
-test("reference buyers against loopback with isolated facilitator, page and model", { timeout: 45000 }, async t => {
+test("reference buyers against loopback with isolated facilitator, page and model", { timeout: 45000 },
+  t => exerciseBuyers(t, false));
+test("both transports stop before settlement on incomplete provider output", { timeout: 45000 },
+  t => exerciseBuyers(t, true));
+
+// A fresh loopback server and fixture state for each scenario.
+async function exerciseBuyers(t, partial) {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
   const env = process.env, argv = process.argv, exit = process.exitCode;
   const nativeFetch = globalThis.fetch, listen = http.Server.prototype.listen, lookup = dns.lookup;
@@ -241,13 +263,15 @@ test("reference buyers against loopback with isolated facilitator, page and mode
         decisao: "confirmado", condicoes: [{ condicao: "Warranty", estado: "confirmada",
           prova: "Warranty for twelve months", explicacao: "Shown" }], resumo: "Yes",
       }) : "Example warranty";
-      return Response.json({ object: "response", id: "local", status: "completed",
+      // Even a syntactically valid JSON object may be flagged incomplete by the provider.
+      return Response.json({ object: "response", id: "local", status: partial ? "incomplete" : "completed",
+        incomplete_details: partial ? { reason: "max_output_tokens" } : null,
         output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text, annotations: [] }] }] });
     }
     blocked.push(url.hostname);
     throw Error("External network disabled");
   });
-  await import("../dist/server.js");
+  await import("../dist/server.js?fixture=" + randomUUID());
   if (!server.listening) await once(server, "listening");
   local = "http://127.0.0.1:" + server.address().port;
   const confirm = data => nativeFetch(local + "/feedback", {
@@ -266,6 +290,28 @@ test("reference buyers against loopback with isolated facilitator, page and mode
     ["buyer", [example, "Summarize"]],
     ["verify-buyer", [example, "Warranty"]],
   ];
+  if (partial) {
+    for (const [file, args] of fixtures) {
+      process.env.X402_CONFIRM_DELIVERY = "1";
+      process.argv = ["node", file, ...args];
+      await import("../dist/" + file + ".js?partial=" + randomUUID());
+      process.exitCode = exit;
+    }
+    assert.equal(executions, fixtures.length);
+    assert.equal(payments, 0);
+    assert.equal(posts.length, 0);
+    const requests = rows.filter(r => r.event === "http_request" &&
+      (r.mcpPaymentVerified === true || r.paymentVerified === true));
+    assert.equal(requests.length, fixtures.length);
+    for (const r of requests) {
+      assert.equal(r.mcpExecutionSucceeded ?? r.executionSucceeded, false);
+      assert.equal(r.mcpExecutionErrorCategory ?? r.executionErrorCategory, "ai_output_limit");
+      if (r.path === "/mcp") assert.equal(r.mcpSettlementAttempted, false);
+      else assert.equal(r.status, 502);
+    }
+    assert.deepEqual(blocked, []);
+    return;
+  }
   for (const [file, args] of fixtures) {
     await t.test("opted in " + (file === "mcp-buyer" ? args[0] : file), async () => {
       process.env.X402_CONFIRM_DELIVERY = "1";
@@ -338,4 +384,4 @@ test("reference buyers against loopback with isolated facilitator, page and mode
     assert.doesNotMatch(JSON.stringify([observedOutput,feedback,errors]), /private-provider-details/);
     assert.deepEqual(blocked, []);
   });
-});
+}
