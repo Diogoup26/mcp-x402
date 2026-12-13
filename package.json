@@ -48,7 +48,7 @@
     "express-rate-limit": "^8.6.2",
     "helmet": "^8.3.0",
     "openai": "^7.4.0",
-    "viem": "^2.55.13",
+    "viem": "^2.58.13",
     "zod": "^4.4.3"
   },
   "devDependencies": {
