@@ -66,7 +66,7 @@ export const aiFailures = new Set([
   "ai_connection", "ai_unclassified", "ai_output_limit", "ai_filtered", "ai_empty_output", "ai_key_missing",
 ]);
 const executionFailures = new Set([...aiFailures, "timeout", "dns_failure", "target_blocked",
-  "download_limit", "provider_failure", "upstream_http_failure", "unknown_failure"]);
+  "download_limit", "invalid_evidence", "provider_failure", "upstream_http_failure", "unknown_failure"]);
 
 export function paymentCounts() {
   return {

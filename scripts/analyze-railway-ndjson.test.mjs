@@ -654,3 +654,16 @@ test("attributes a retry across the boundary only to the window of the rejected 
   assert.equal(earlier.summary.mcp.sameSourceListSuccessWithin10s, 0);
   assert.equal(later.summary.mcp.sameSourceListSuccessWithin10s, 1);
 });
+
+test("failed evidence checks stay separate from a provider error or a settled purchase", async () => {
+  const { summary: { mcp } } = await aggregate([
+    request(0, { mcpToolName: "verificar_condicoes", mcpPaymentVerified: true,
+      mcpExecutionSucceeded: false, mcpExecutionErrorCategory: "invalid_evidence" }),
+    request(1, { path: "/verify-conditions", status: 502, paymentVerified: true,
+      executionSucceeded: false, executionErrorCategory: "invalid_evidence" }),
+  ]);
+  assert.deepEqual(mcp.byTool.verificar_condicoes.executionFailureCategories, { invalid_evidence: 1 });
+  assert.deepEqual(mcp.rest.executionFailureCategories, { invalid_evidence: 1 });
+  assert.deepEqual(mcp.provider.failureEvents, {});
+  assert.equal(mcp.settled + mcp.rest.settled, 0);
+});
