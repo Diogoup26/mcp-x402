@@ -1,5 +1,6 @@
 import type { VerificationDecision } from "./paid-results.js";
 import type { CheerioAPI } from "cheerio";
+import { explicitVerdict, ambiguousSupport } from "./explicit-claims.js";
 
 export class EvidenceError extends Error {
   constructor() {
@@ -53,12 +54,24 @@ function citationBoundaries(page: string) {
 function stockState(value: string): boolean | null {
   const phrase = normalize(value).toLowerCase().replace(/[.!]+$/u, "");
   if (/^(?:(?:the )?(?:product|item) (?:is )?)?in stock(?: now)?$/u.test(phrase) ||
-      /^(?:(?:o )?produto (?:está )?)?em (?:stock|estoque)$/u.test(phrase) ||
+      /^(?:(?:(?:o|este) )?(?:produto|artigo) (?:está )?)?em (?:stock|estoque)$/u.test(phrase) ||
       /^(?:en stock|auf lager)$/u.test(phrase)) return true;
   if (/^(?:(?:the )?(?:product|item) (?:is )?)?(?:sold out|out of stock|not in stock)$/u.test(phrase) ||
-      /^(?:(?:o )?produto )?(?:esgotad[oa]|sem stock|sem estoque|não está em stock|não está em estoque)$/u.test(phrase) ||
+      /^(?:(?:(?:o|este) )?(?:produto|artigo) )?(?:(?:está )?(?:esgotad[oa]|sem stock|sem estoque)|não (?:está|se encontra) em (?:stock|estoque))$/u.test(phrase) ||
       /^(?:agotad[oa]|sin stock|rupture de stock|ausverkauft|nicht auf lager)$/u.test(phrase)) return false;
   return null;
+}
+
+// Check each match in context. A trimmed quote can be verbatim and still
+// reverse the claim if it starts just after the negative. Do not treat
+// Portuguese "no" (e.g. "no Porto") as a general English negation.
+function dropsNegation(prefix: string, quote: string, stock: boolean) {
+  const left = prefix.replace(/[\s"“‘«(]+$/u, "");
+  if (/(?:^|[^\p{L}\p{N}_])(?:não|not|cannot|never|nunca|[a-z]+n['’]t)(?: (?:está|é|há|oferece|oferecemos|aceita|aceitamos|faz|fazemos|tem|inclui|offer|accept|provide|allow|available|include|includes))?$/iu.test(left)) return true;
+  if (/(?:^|[^\p{L}\p{N}_])(?:sem|without|exceto|except|excluding|excluindo)$/iu.test(left)) return true;
+  if (stock && /(?:^|[^\p{L}\p{N}_])(?:no|pas|nicht|sin|sem)$/iu.test(left)) return true;
+  return /(?:^|[^\p{L}\p{N}_])no$/iu.test(left) &&
+    /^(?:(?:free|international) )?(?:returns?|refunds?|shipping|delivery|warrant(?:y|ies))\b/iu.test(quote);
 }
 
 // Require a continuous excerpt with complete words and numeric tokens.
@@ -67,7 +80,10 @@ function containsQuote(page: string, quote: string, boundaries: ReadonlySet<numb
   const stock = stockState(quote);
   for (let at = page.indexOf(quote); at !== -1; at = page.indexOf(quote, at + 1)) {
     if (!boundaries.has(at) || !boundaries.has(at + quote.length)) continue;
-    if (stock !== null && /(?:^|\s)(?:not|no|não(?: está)?|pas|nicht) $/iu.test(page.slice(Math.max(0, at - 24), at))) continue;
+    if (dropsNegation(page.slice(Math.max(0, at - 48), at), quote, stock !== null)) continue;
+    const tail = page.slice(at + quote.length, at + quote.length + 80);
+    // Keep exclusions and restrictions attached to the offer, not the next sentence.
+    if (/^(?:,? |[:;] )(?:não (?:incluíd[oa]s?|disponível|se aplica)|(?:is |are )?(?:not |no longer )|except |excluding |exceto |salvo |apenas (?:para|em|se|a partir de) |only (?:for|if|on|when) )/iu.test(tail)) continue;
     return true;
   }
   return false;
@@ -89,15 +105,18 @@ export function checkEvidence(decision: VerificationDecision, requested: string[
       if (row.prova === null || !containsQuote(page, normalize(row.prova), boundaries)) throw new EvidenceError();
       const desired = stockState(row.condicao);
       const observed = stockState(row.prova);
-      if (desired !== null && observed !== null && (desired === observed) !== (row.estado === "confirmada")) {
+      const expected = desired !== null && observed !== null
+        ? desired === observed
+        : explicitVerdict(row.condicao, row.prova);
+      if (expected === null && row.estado === "confirmada" && ambiguousSupport(row.condicao, row.prova)) {
+        throw new EvidenceError();
+      }
+      if (expected !== null && expected !== (row.estado === "confirmada")) {
         throw new EvidenceError();
       }
     }
   }
-  if (decision.decisao === "confirmado" && rows.some(r => r.estado !== "confirmada")) {
-    throw new EvidenceError();
-  }
-  if (decision.decisao === "rejeitado" && !rows.some(r => r.estado === "rejeitada")) {
-    throw new EvidenceError();
-  }
+  const verdict = rows.some(r => r.estado === "rejeitada") ? "rejeitado" :
+    rows.some(r => r.estado === "incerta") ? "incerto" : "confirmado";
+  if (decision.decisao !== verdict) throw new EvidenceError();
 }
