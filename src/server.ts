@@ -63,6 +63,8 @@ import {
   MCP_ARGUMENT_DESCRIPTIONS,
   MCP_TOOL_DESCRIPTIONS,
   VERIFICATION_PREVIEW_CASES,
+  VERIFICATION_PURPOSE,
+  VERIFICATION_PURPOSE_PT,
   VERIFICATION_USE_CASES,
 } from "./tool-metadata.js";
 
@@ -1054,7 +1056,7 @@ const analyzeMetadata = {
 };
 const verifyMetadata = {
   description:
-    "Evidence-backed pre-purchase verification for offer and warranty terms, seller identity or authorization, and policy compliance. Send a valid JSON body with url and 1 to 10 conditions. Returns a decision per condition, textual evidence when available, verificationId and SHA-256 page hash.",
+    `${VERIFICATION_PURPOSE} Send url and 1 to 10 conditions in condicoes. Returns a decision per condition, verificationId and SHA-256 page hash. ${VERIFICATION_PURPOSE_PT}`,
   mimeType: "application/json",
   serviceName: SERVICE_NAME,
   tags: [...VERIFICATION_DISCOVERY_TAGS],
@@ -1165,8 +1167,7 @@ const paidVerifyConditionsTool = createPaymentWrapper(paymentServer, {
   hooks: createMcpPaymentHooks("verificar_condicoes"),
   resource: {
     url: PUBLIC_MCP_SERVER_URL,
-    description:
-      "Evidence-backed pre-purchase decisions for offer and warranty terms, seller identity or authorization, and policy compliance.",
+    description: `${VERIFICATION_PURPOSE} ${VERIFICATION_PURPOSE_PT}`,
     serviceName: SERVICE_NAME,
     tags: [...VERIFICATION_DISCOVERY_TAGS],
     iconUrl: SERVICE_ICON_URL,
@@ -3021,6 +3022,8 @@ app.get("/agents.json", (_req, res) => {
       freeTextAccepted: false,
     },
     capabilities: [
+      VERIFICATION_PURPOSE,
+      VERIFICATION_PURPOSE_PT,
       "Pré-visualizar gratuitamente verificações de oferta, vendedor e política",
       "Analisar uma URL pública",
       "Resumir e extrair factos",
@@ -3037,6 +3040,12 @@ app.get("/llms.txt", (_req, res) => {
 
 > EN: MCP/x402 service for analyzing public web pages and verifying conditions with auditable receipts.
 > PT: Serviço MCP e x402 para analisar páginas web públicas e verificar condições com recibos auditáveis.
+
+## Verify an offer
+
+${VERIFICATION_PURPOSE}
+${VERIFICATION_PURPOSE_PT}
+Use preview_verification for a free example. For a live check, send url and condicoes to verificar_condicoes. Review the quote before authorizing payment.
 
 ## Endpoints
 
