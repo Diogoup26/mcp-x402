@@ -16,6 +16,19 @@ Give an AI agent a public HTTP(S) page and 1 to 10 concrete conditions. The `ver
 
 Each verification includes the final source URL, page title, timestamp, condition-by-condition explanation, quoted evidence when available, a unique `verificationId`, and a SHA-256 `pageHash`.
 
+### Try a purchasing decision without a wallet
+
+After installing the project dependencies, run either example with Node 24.
+
+| Command | What it checks |
+| --- | --- |
+| `npm run demo:offer` | Compares three fictitious listings offline. Requires both a 12-month warranty and current stock. Shows the evidence behind each recommendation, exclusion or referral for review. |
+| `npm run demo:quote` | Connects to the public MCP endpoint, inspects the tools, tries the three free previews and requests one price for fixed example.com inputs. It stops before signing. |
+
+Neither command reads a wallet key or sends a payment. The public check marks its requests as tests. It selects a unique tool with the required input and output contracts, independently of list order or the tool name. This tests selection after connecting to this server. It does not measure marketplace ranking.
+
+Use [checkOffer](examples/checked-offer.mjs) when the buyer already has a trusted copy of the exact extracted text. Pass the original request, the structured result, and that text. The example sends an offer to review if the source changes, the hash differs, or the quoted evidence is missing or inconsistent. A redirect or a later edit to a page can legitimately require review. The SHA-256 digest applies to the extracted text. A matching digest alone cannot establish seller identity, freshness or the meaning of a quote.
+
 ### Designed for
 
 - AI purchasing and procurement agents;
