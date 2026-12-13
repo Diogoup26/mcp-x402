@@ -347,8 +347,19 @@ matches, weaker technical matches, competing quotes, untraceable requests and
 open windows are separate. A failed submission still counts as a submission.
 Absence of an observed submission cannot establish the reason. `quotesAfter`
 counts price requests after a preview or invalid arguments, including repeats.
+The [optional MCP GET stream](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#listening-for-messages-from-the-server)
+can return 405. A GET 405 without an RPC or payment remains visible in
+`getMethodNotAllowed` and transport coverage. Count a recovered listing against
+the version rejection's window, including a retry up to ten seconds into the next
+window. Only the most recent matching rejection gets credit for a given retry.
 
 `summary.mcp.rest` tracks the REST payment stages alongside the MCP counts.
+`responses402` separates verified input shape (`validQuote`), empty or invalid
+input, submitted signatures and unknown cases. The same breakdown is available
+by endpoint and traffic group. Older `quotes` totals reflect the challenge flag
+and may include requests with no recorded input classification. Count each
+request once and keep the breakdowns separate. A price alone cannot establish
+purchase intent.
 `executionFailureCategories` splits failed application requests by their
 recorded reason. Missing historical reasons remain unknown. `summary.mcp.provider`
 separates provider failure events and model access checks for both transports.

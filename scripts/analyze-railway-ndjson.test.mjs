@@ -593,3 +593,64 @@ test("ignores free-text claims and follows the last observed stage after recover
   assert.equal(summary.funnel.execution, 0);
   assert.equal(summary.allFeedbackJourneys, 0);
 });
+
+test("keeps the optional MCP GET 405 visible without inventing a failed RPC or a purchase error", async () => {
+  const get = { path: "/mcp", method: "GET", status: 405, mcpJsonRpcMethod: null,
+    mcpToolName: null, userAgent: "Mozilla/5.0", mcpPaymentOutcome: "transport_rejected" };
+  const neutral = await aggregate([request(0, get), request(0, get)]);
+  assert.equal(neutral.summary.mcp.getMethodNotAllowed, 1);
+  assert.deepEqual(neutral.summary.mcp.rejectedMethods, {});
+  assert.equal(neutral.summary.funnel.error, 0);
+  assert.equal(neutral.summary.mcp.coverage.mcpRequests, 1);
+  const errors = await aggregate([request(1, { ...get, method: "POST" }),
+    request(2, { ...get, status: 500 }), request(3, { ...get, path: "/analyze" }),
+    request(4, { ...get, mcpJsonRpcMethod: "tools/list" })]);
+  assert.equal(errors.summary.mcp.getMethodNotAllowed, 0);
+  assert.deepEqual(errors.summary.mcp.rejectedMethods, { unknown: 2, "tools/list": 1 });
+  assert.equal(errors.summary.funnel.error, 1);
+});
+
+test("splits REST 402s by validated input and keeps submitted, missing and malformed requests separate", async () => {
+  const base = { path: "/analyze", status: 402, mcpJsonRpcMethod: null, mcpToolName: null,
+    paymentSignaturePresent: false, paymentOutcome: "challenge_issued", requestIntent: "valid_input" };
+  const rows = [
+    request(0, base), request(0, base),
+    request(1, { ...base, requestIntent: "empty_input", userAgent: "Probe/1" }),
+    request(2, { ...base, requestIntent: "invalid_input", paymentOutcome: "not_attempted_invalid_input" }),
+    request(3, { ...base, requestIntent: undefined }),
+    request(4, { ...base, paymentSignaturePresent: true, paymentOutcome: "verification_failed" }),
+    request(5, { ...base, requestIntent: "private-surprise" }),
+    request(6, { ...base, paymentSignaturePresent: null }),
+    request(7, { ...base, path: "/verify-conditions", userAgent: "Diogo-Smoke/1" }),
+    request(8, { ...base, status: 405, method: "GET" }),
+  ];
+  const { summary } = await aggregate(rows);
+  const rest = summary.mcp.rest;
+  assert.deepEqual(rest.responses402, {validQuote:2, emptyInput:1, invalidInput:1, submitted:1, unknown:3});
+  assert.equal(rest.byTraffic.ownTest.responses402.validQuote, 1);
+  assert.equal(rest.byTraffic.automation.responses402.emptyInput, 1);
+  assert.equal(rest.byEndpoint["/analyze"].responses402.validQuote, 1);
+  assert.equal(rest.byEndpoint["/verify-conditions"].responses402.validQuote, 1);
+  assert.equal(rest.verified, 0);
+  assert.equal(rest.submitted, 1);
+  assert.equal(rest.settled, 0);
+});
+
+test("attributes a retry across the boundary only to the window of the rejected listing", async () => {
+  const list = { mcpJsonRpcMethod: "tools/list", mcpToolName: null };
+  const reject = { ...list, status:400, mcpHandlerErrorCode:-32022 };
+  const rows = [request(0, reject), request(1, list), request(2, list),
+    request(5, reject), request(6, { ...list, sourceFingerprint:"private-other" }), request(16, list)];
+  const first = await aggregate(rows, {since:instant(0), until:instant(1)});
+  const second = await aggregate(rows, {since:instant(1), until:instant(18)});
+  assert.equal(first.summary.mcp.listings, 0);
+  assert.equal(first.summary.mcp.sameSourceListSuccessWithin10s, 1);
+  assert.equal(second.summary.mcp.listings, 4);
+  assert.equal(second.summary.mcp.sameSourceListSuccessWithin10s, 0);
+  assert.equal(second.summary.mcp.rejectedListings, 1);
+  const competing = [request(0, reject), request(1, reject), request(2, list)];
+  const earlier = await aggregate(competing, { since: instant(0), until: instant(1) });
+  const later = await aggregate(competing, { since: instant(1), until: instant(3) });
+  assert.equal(earlier.summary.mcp.sameSourceListSuccessWithin10s, 0);
+  assert.equal(later.summary.mcp.sameSourceListSuccessWithin10s, 1);
+});

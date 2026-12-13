@@ -4,7 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { summarizeMcp } from "./mcp-diagnostics.mjs";
-import { normalizeRailwayRecord, paidResponseFinished } from "./railway-record.mjs";
+import { isMcpGet405, normalizeRailwayRecord, paidResponseFinished } from "./railway-record.mjs";
 
 const FUNNEL_STAGES = [
   "discovery",
@@ -176,7 +176,7 @@ function detectStages(record) {
       (event === "mcp_payment_settled" && record.settlementSucceeded === true)) stages.add("settlement");
   if (paidResponseFinished(record)) stages.add("success");
   const cosmetic = path === "/favicon.ico" && status === 404;
-  if ((!cosmetic && status >= 400 && status !== 402) ||
+  if ((!cosmetic && !isMcpGet405(record) && status >= 400 && status !== 402) ||
       record.paymentSettlementSucceeded === false || record.mcpSettlementSucceeded === false ||
       record.mcpArgumentsValid === false || record.mcpArgumentIssue ||
       ["request_aborted", "request_parse_error", "execution_failed", "delivery_error", "request_failed",

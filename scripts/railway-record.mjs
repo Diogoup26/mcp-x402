@@ -37,6 +37,10 @@ export function normalizeRailwayRecord(line) {
 export const paidTools = new Set(["consultar_ia", "analisar_url", "verificar_condicoes"]);
 export const isOk = r => r.status >= 200 && r.status < 300;
 export const isRest = r => r.path === "/analyze" || r.path === "/verify-conditions";
+// Streamable HTTP permits 405 on the optional GET stream. Keep this transport
+// response visible without attributing a failed RPC to a client.
+export const isMcpGet405 = r => r.path === "/mcp" && r.method === "GET" &&
+  (r.status ?? r.httpStatus) === 405 && !r.mcpJsonRpcMethod && !r.mcpPaymentPayloadPresent;
 
 // Use explicit positive evidence on ONE finished request. A paid_success
 // label can also mean success_without_settlement_header on older servers.

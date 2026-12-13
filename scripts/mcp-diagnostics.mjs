@@ -1,4 +1,4 @@
-import { aiFailures, countPayment, isOk, isRest, paidResponseFinished, paidTools, paymentCounts } from "./railway-record.mjs";
+import { aiFailures, countPayment, isMcpGet405, isOk, isRest, paidResponseFinished, paidTools, paymentCounts } from "./railway-record.mjs";
 
 const TEN_MINUTES = 600_000;
 const CHECKS = new Set([...aiFailures, "model_visible", "model_unconfirmed"]);
@@ -89,9 +89,19 @@ function trafficCounts() {
 
 // Application requests are authoritative for counts. Compare SDK events
 // independently as a completeness check. Do not add them to request totals.
-const trafficPayments = () => ({
-  ownTest: paymentCounts(), automation: paymentCounts(), unclassified: paymentCounts(),
+const restCounts = () => ({
+  ...paymentCounts(),
+  responses402: { validQuote: 0, emptyInput: 0, invalidInput: 0, submitted: 0, unknown: 0 },
 });
+
+function classify402(r) {
+  if (r.paymentSignaturePresent === true) return "submitted";
+  if (r.paymentSignaturePresent !== false || r.method !== "POST") return "unknown";
+  if (r.requestIntent === "empty_input") return "emptyInput";
+  if (r.requestIntent === "invalid_input") return "invalidInput";
+  return r.requestIntent === "valid_input" && r.paymentOutcome === "challenge_issued"
+    ? "validQuote" : "unknown";
+}
 
 function paymentGroups(counts, r) {
   const group = traffic(r);
@@ -127,7 +137,7 @@ function reconcileReceipts(paid, reports, counts, through) {
 
 export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, observedThrough = null) {
   const counts = {
-    listings: 0, rejectedListings: 0, versionRejections: 0,
+    listings: 0, rejectedListings: 0, versionRejections: 0, getMethodNotAllowed: 0,
     sameSourceListSuccessWithin10s: 0, observedEnvelopeKinds: 0, mixedVersionEnvelopes: 0,
     ...trafficCounts(), ownTestQuotes: 0, listByJourney: 0, listByFingerprintOnly: 0, noLinkedList: 0,
     byTraffic: { ownTest: trafficCounts(), automation: trafficCounts(), unclassified: trafficCounts() },
@@ -138,8 +148,9 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
     missingMethodHeaderOnModernRequests: 0, missingHandlerFlag: 0,
     quotesAfter: { previewReached: 0, previewNotReached: 0, invalidArgumentsSameTool: 0 },
     abortedBeforeFinish: 0, malformedJson: 0,
-    rest: { quotes: 0, abortedBeforeFinish: 0, ...paymentCounts(), byTraffic: trafficPayments(),
-      byEndpoint: { "/analyze": paymentCounts(), "/verify-conditions": paymentCounts() } },
+    rest: { quotes: 0, abortedBeforeFinish: 0, ...restCounts(),
+      byTraffic: { ownTest: restCounts(), automation: restCounts(), unclassified: restCounts() },
+      byEndpoint: { "/analyze": restCounts(), "/verify-conditions": restCounts() } },
     coverage: { mcpRequests: 0, postMissingMethod: 0, postMissingRpcField: 0, duplicateEvents: 0,
       unmatchedReceipts: 0, duplicateReceipts: 0, missingPaidRequestId: 0,
       missingChallengeFlag: 0, missingEnvelopeField: 0, lifecycleChallenges: 0,
@@ -212,7 +223,10 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
     if (isRest(r) && inWindow) {
       if (r.paymentOutcome === "challenge_issued" && r.paymentSignaturePresent === false
           && r.status === 402) counts.rest.quotes++;
-      for (const group of paymentGroups(counts, r)) countPayment(group, r);
+      for (const group of paymentGroups(counts, r)) {
+        countPayment(group, r);
+        if (r.status === 402) group.responses402[classify402(r)]++;
+      }
     }
     if (r.path !== "/mcp") continue;
     const entry = link(r, time);
@@ -226,16 +240,24 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
     if (call && paidTools.has(tool) && r.mcpPaymentPayloadPresent === true) {
       submissions.push({ ...entry, tool });
     }
-    if (time >= untilMs) continue;
     if (rpc === "tools/list" && ok) {
       if (inWindow) counts.listings++;
-      const retry = prior(rejected, entry, 10_000);
-      if (retry && retry.item.source && retry.item.source === entry.source) {
-        counts.sameSourceListSuccessWithin10s++;
-        rejected.splice(rejected.indexOf(retry.item), 1);
+      // Read the tail to close a rejection just before the boundary. The
+      // recovered listing itself belongs to its own window.
+      for (let i = rejected.length - 1; entry.source && i >= 0; i--) {
+        const candidate = rejected[i];
+        if (time - candidate.time > 10_000) break;
+        if (candidate.source !== entry.source || !match(candidate, entry)) continue;
+        if (candidate.inWindow) counts.sameSourceListSuccessWithin10s++;
+        rejected.splice(i, 1);
+        break;
       }
       lists.push(entry);
     }
+    if (rpc === "tools/list" && !ok && Number(r.mcpHandlerErrorCode) === -32022) {
+      rejected.push({ ...entry, inWindow });
+    }
+    if (time >= untilMs) continue;
     if (call && tool === "preview_verification" && typeof r.mcpHandlerReached === "boolean") {
       previews.push({ ...entry, reached: r.mcpHandlerReached });
     }
@@ -253,6 +275,10 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
     if (r.mcpEnvelopeKind === "legacy_version_in_modern_envelope") counts.mixedVersionEnvelopes++;
     if (r.mcpProtocolVersion === "2026-07-28" && r.method === "POST"
         && r.mcpMethodHeaderPresent === false) counts.missingMethodHeaderOnModernRequests++;
+    if (isMcpGet405(r)) {
+      counts.getMethodNotAllowed++;
+      continue;
+    }
     if (!ok) {
       bump(counts.rejectedMethods, rpc, METHODS);
       const versionError = Number(r.mcpHandlerErrorCode) === -32022;
@@ -264,7 +290,7 @@ export function summarizeMcp(rows, sinceMs = -Infinity, untilMs = Infinity, obse
       if (Number(r.mcpHandlerErrorCode) === -32020) counts.headerErrors++;
       if (rpc === "tools/list") {
         counts.rejectedListings++;
-        if (versionError) { counts.versionRejections++; rejected.push(entry); }
+        if (versionError) counts.versionRejections++;
       }
     }
     if (r.mcpChallengeIssued === true) {
