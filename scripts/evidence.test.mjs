@@ -50,10 +50,34 @@ test("100 labelled source/condition pairs and 100 absent citations", () => {
       assert.doesNotThrow(() => checkEvidence(gold, [condition], page));
       const fabricated = result("confirmado", row(condition, "confirmada", "Unsupported claim outside the source"));
       assert.throws(() => checkEvidence(fabricated, [condition], page), { name: "EvidenceError" });
+      const wrongSource = result("confirmado", row(condition, "confirmada", examples[(i + 1) % examples.length]));
+      assert.throws(() => checkEvidence(wrongSource, [condition], page), { name: "EvidenceError" });
     }
   }
   assert.equal(seen.size, 100);
   assert.deepEqual(count, { confirmada: 40, rejeitada: 40, incerta: 20 });
+});
+
+test("citations cannot cut through a word or a numeric amount", () => {
+  const request = ["Condition"];
+  const check = (page, proof) => checkEvidence(
+    result("confirmado", row(request[0], "confirmada", proof)), request, page);
+  for (const [page, fragment] of [
+    ["Product unavailable now", "available"],
+    ["Vendedor desautorizado", "autorizado"],
+    ["Produto inacessível", "acessível"],
+    ["Preço 50,99 €", "Preço 50"],
+    ["Price 50.99 EUR", "99 EUR"],
+    ["Price 1 200 EUR", "200 EUR"],
+    ["Preço 1\u202f200,00 €", "Preço 1"],
+    ["Preço 1.250,50 €", "250,50 €"],
+  ]) {
+    assert.throws(() => check(page, fragment), { name: "EvidenceError" });
+    assert.doesNotThrow(() => check(page, page));
+  }
+  assert.doesNotThrow(() => check("Unavailable before June, available now.", "available"));
+  assert.doesNotThrow(() => check("Valor 1 200,50 €.", "1 200,50 €"));
+  assert.doesNotThrow(() => check("Promoção (50,99 €).", "50,99 €"));
 });
 
 test("supports whitespace and Unicode normalization, preserves condition identity and multiplicity", () => {
