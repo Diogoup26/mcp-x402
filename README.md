@@ -312,6 +312,78 @@ IDs by fingerprint and temporal proximity, and counts only accepted normalized
 feedback. It deliberately does not treat an isolated `402` as purchase intent
 and does not infer human identity or motivation from request metadata.
 
+### Audit a bounded application log export
+
+The analyzer also reads Railway deploy records with an `attributes` array of
+key/value pairs, attribute maps, JSON in `message`, and flat application events.
+Pass one record per line. Use a complete application stream for the archive
+check. Do not mix an edge-only capture into application counts.
+
+```bash
+node scripts/analyze-railway-ndjson.mjs --check-archive \
+  --since 2026-01-02T00:00:00Z --until 2026-01-02T04:00:00Z \
+  --out summary.json application.ndjson
+```
+
+The time range includes the start and excludes the end. Include ten minutes of
+context on each side when available. Only events inside the range contribute to
+totals. The additional rows support matching around a boundary. Revisit pending
+quotes when the next block arrives. Use `--summary-only` for aggregate output
+from a partial stream. It omits file names, event details and journey identifiers.
+
+`--check-archive` also emits aggregates and exits 2 on `coverage.archiveWarnings`.
+Inspect the source if request fields are missing or application quote flags
+disagree with `mcp_payment_challenge` by count or request ID. Check adjacent
+blocks for a pair split across a boundary. An empty interval needs a separate
+source check. Preserve valid data and mark unresolved gaps. Recheck after
+writing the archive. Line coverage measures the fraction of non-empty input
+lines with a parseable timestamp. Verify source caps and time continuity separately.
+
+`summary.mcp` separates tool calls, previews, argument issues, protocol errors,
+retries, client reports and price requests. `byTraffic` separates own tests,
+recognized automation and unclassified traffic. `followUp` counts quotes with a
+subsequent submission for the same tool within ten minutes. Explicit journey
+matches, weaker technical matches, competing quotes, untraceable requests and
+open windows are separate. A failed submission still counts as a submission.
+Absence of an observed submission cannot establish the reason. `quotesAfter`
+counts price requests after a preview or invalid arguments, including repeats.
+The [optional MCP GET stream](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#listening-for-messages-from-the-server)
+can return 405. A GET 405 without an RPC or payment remains visible in
+`getMethodNotAllowed` and transport coverage. Count a recovered listing against
+the version rejection's window, including a retry up to ten seconds into the next
+window. Only the most recent matching rejection gets credit for a given retry.
+
+`summary.mcp.rest` tracks the REST payment stages alongside the MCP counts.
+`responses402` separates verified input shape (`validQuote`), empty or invalid
+input, submitted signatures and unknown cases. The same breakdown is available
+by endpoint and traffic group. Older `quotes` totals reflect the challenge flag
+and may include requests with no recorded input classification. Count each
+request once and keep the breakdowns separate. A price alone cannot establish
+purchase intent.
+`executionFailureCategories` splits failed application requests by their
+recorded reason. Missing historical reasons remain unknown. `summary.mcp.provider`
+separates provider failure events and model access checks for both transports.
+These are diagnostic views and must never be added to request or purchase counts.
+`clientErrorStages` describes what clients reported and may differ from the
+verified server lifecycle. A catalogue check cannot establish available credit.
+`paidResponsesFinished` requires submission, verification, successful execution,
+positive settlement and a finished 2xx response on a single application request.
+The historical `completedPurchases` field stays null. Neither a server response
+nor a voluntary client acknowledgement establishes a commercial sale.
+
+Include `delivery_confirmed` events and the `deliveryConfirmationRequested`
+flag in the ten-minute margins. Within one analysis run, replace the event's
+`paidRequestId` and the matching paid response's `requestId` with the same
+ephemeral label. Keep the report's own request label distinct. Retain only
+aggregates. An opted-in, finished paid request increments `confirmationRequested`.
+The first matching report within ten minutes increments `clientConfirmed` in
+the report's time window. `receiptFollowUp` classifies that same delivery in
+the response's window as confirmed, pending, untraceable or without an observed
+confirmation. Do not add these two views. A missing report leaves receipt
+unknown. Unmatched or conflicting reports raise `check_delivery_pairing`.
+MCP traffic and tool counts and REST traffic and endpoint counts use the
+original paid response for attribution.
+
 
 ## Ready-to-Run x402 Buyer
 

@@ -12,6 +12,7 @@ import { paidToolOutput } from "../dist/mcp-paid-output.js";
 import { conversionFeedbackInput, mcpClientDiagnostic } from "../dist/feedback.js";
 import { mcpArgumentIssue, mcpEnvelopeKind } from "../dist/mcp-observability.js";
 import { BAZAAR_TOOL_EXAMPLES } from "../dist/tool-metadata.js";
+import { summarizeMcp } from "./mcp-diagnostics.mjs";
 
 const info = { name: "local-discovery-test", version: "1.0.0" };
 const network = "eip155:84532";
@@ -42,7 +43,13 @@ async function startLocalService(t) {
     server?.close();
     server?.closeAllConnections();
   });
-  t.mock.method(console, "log", () => {});
+  const logs = [];
+  t.mock.method(console, "log", message => {
+    if (typeof message === "string" && message.startsWith("{")) {
+      const record = JSON.parse(message);
+      if (record.event === "http_request" || record.event === "mcp_payment_challenge") logs.push(record);
+    }
+  });
   const localFetch = globalThis.fetch;
   const blocked = [];
   t.mock.method(globalThis, "fetch", async (input, init) => {
@@ -61,11 +68,11 @@ async function startLocalService(t) {
   await import("../dist/server.js");
   if (!server.listening) await once(server, "listening");
   endpoint = "http://127.0.0.1:" + server.address().port + "/mcp";
-  return new URL(endpoint);
+  return { endpoint: new URL(endpoint), logs };
 }
 
 test("discovery before payment on the actual MCP handler", { timeout: 20000 }, async (t) => {
-  const endpoint = await startLocalService(t);
+  const { endpoint, logs } = await startLocalService(t);
   const sdk = new Client(info);
   const buyer = createx402MCPClient({ ...info, schemes: [], autoPayment: false });
   for (const client of [sdk, buyer]) {
@@ -79,6 +86,40 @@ test("discovery before payment on the actual MCP handler", { timeout: 20000 }, a
   const preview = await sdk.callTool({ name: "preview_verification", arguments: {} });
   assert.equal(preview.structuredContent.kind, "static_example");
   assert.equal(preview.structuredContent.openAiUsed, false);
+
+  await t.test("distinguish invalid requests from an actual recovery and price on the real handler", async () => {
+    const start = logs.length;
+    for (const [name, args] of [
+      ["preview_verification", { useCase: "invalid" }],
+      ["consultar_ia", {}], ["analisar_url", {}],
+      ["verificar_condicoes", { url: "https://example.org" }], ["not_listed", {}],
+    ]) {
+      // Some clients throw a JSON-RPC error and others return isError.
+      // Keep payment and model access disabled for every case.
+      try {
+        const result = await sdk.callTool({ name, arguments: args });
+        assert.equal(result.isError, true);
+        assert.equal(result.structuredContent?.x402Version, undefined);
+      } catch (error) {
+        assert.ok([-32601, -32602].includes(error.code), "expected an MCP input error");
+      }
+    }
+    const fixed = await sdk.callTool({ name: "preview_verification", arguments: { useCase: "offer_terms" } });
+    assert.equal(fixed.structuredContent.openAiUsed, false);
+    const price = await sdk.callTool({ name: "consultar_ia", arguments: BAZAAR_TOOL_EXAMPLES.consultar_ia.input });
+    assert.equal(price.structuredContent.x402Version, 2);
+    const m = summarizeMcp(logs.slice(start));
+    assert.equal(m.invalidArguments, 3);
+    assert.equal(m.previewsNotReached, 1);
+    assert.equal(m.previewsReached, 1);
+    assert.equal(m.unknownToolOrMissingName, 1);
+    assert.equal(m.quotes, 1);
+    assert.equal(m.coverage.challengeComparison, "aligned");
+    assert.equal(m.submitted, 0);
+    assert.deepEqual(m.argumentIssues, {
+      invalid_preview: 1, invalid_prompt: 1, missing_url: 1, missing_conditions: 1, unadvertised_tool: 1,
+    });
+  });
 
   await t.test("use matching version and envelope to discover tools", async () => {
     const legacy = "2025-06-18", modern = "2026-07-28";
