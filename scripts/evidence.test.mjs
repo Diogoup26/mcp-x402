@@ -4,7 +4,7 @@ import { verificationDecisionSchema } from "../dist/paid-results.js";
 import { load } from "cheerio";
 import { checkEvidence, verificationText } from "../dist/evidence.js";
 import { explicitVerdict } from "../dist/explicit-claims.js";
-import { verifiedConclusion } from "../dist/answer-quality.js";
+import { pageReport, verifiedConclusion } from "../dist/answer-quality.js";
 
 // Synthetic cases. Each row has an independent requirement and five source
 // excerpts, labelled by hand. The labels never enter the page or the request.
@@ -162,6 +162,17 @@ test("conflicting standalone statements, clipped restrictions and unrelated cost
       {name:"EvidenceError"}, page);
     assert.doesNotThrow(() => checkEvidence(result("incerto", row(condition,"incerta",null)), [condition], page));
   }
+});
+
+test("reports require direct excerpts, limitations, conclusion and action", () => {
+  const data = { conclusao:"Review", provas:["Warranty: 6 months"], limites:"Missing terms", acao:"Ask seller" };
+  const render = changes => pageReport(JSON.stringify({...data, ...changes}), "Warranty: 6 months. No free returns.");
+  assert.match(render({}), /Review.*Warranty: 6 months.*Missing terms.*Ask seller/s);
+  assert.throws(() => render({conclusao:"Warranty at least 1 year"}), {name:"EvidenceError"});
+  assert.doesNotThrow(() => render({conclusao:"Warranty at least 6 months"}));
+  assert.throws(() => render({conclusao:"Free returns", provas:["No free returns"]}), {name:"EvidenceError"});
+  for (const bad of [{provas:[]}, {provas:["free returns"]}, {provas:["Warranty: 12 months"]},
+    {acao:" "}, {limites:null}, {conclusao:""}]) assert.throws(() => render(bad), {name:"EvidenceError"});
 });
 
 test("page excerpts keep visible block breaks without splitting inline words", () => {

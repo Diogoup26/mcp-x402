@@ -99,6 +99,14 @@ function containsQuote(page: string, quote: string, boundaries: ReadonlySet<numb
   return false;
 }
 
+export function checkQuotes(quotes: string[], pageText: string) {
+  const page = normalize(pageText);
+  const boundaries = citationBoundaries(page);
+  for (const quote of quotes) {
+    if (!containsQuote(page, normalize(quote), boundaries)) throw new EvidenceError();
+  }
+}
+
 export function checkEvidence(decision: VerificationDecision, requested: string[], pageText: string) {
   const rows = decision.condicoes;
   if (!requested.length || rows.length !== requested.length) throw new EvidenceError();

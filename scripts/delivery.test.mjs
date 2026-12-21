@@ -173,8 +173,11 @@ test("both transports stop before settlement on incomplete provider output", { t
 test("both transports block a contradicted claim after verification, before settlement", { timeout: 45000 },
   t => exerciseBuyers(t, false, true));
 
+test("both transports block a fabricated report quote before settlement", { timeout: 45000 },
+  t => exerciseBuyers(t, false, false, true));
+
 // A fresh loopback server and fixture state for each scenario.
-async function exerciseBuyers(t, partial, contradicted = false) {
+async function exerciseBuyers(t, partial, contradicted = false, badReport = false) {
   const condition = contradicted ? "Envio gratuito" : "Warranty at least 1 year";
   const evidence = contradicted ? "O envio custa 7 euros" : "Warranty of twelve months";
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
@@ -265,9 +268,14 @@ async function exerciseBuyers(t, partial, contradicted = false) {
       executions++;
       if (failAi) return Response.json({error:{code:"invalid_api_key",message:"private-provider-details"}},
         {status:401});
-      const text = JSON.parse(init.body).max_output_tokens === 1800 ? JSON.stringify({
+      const { max_output_tokens: limit, instructions } = JSON.parse(init.body);
+      if (limit !== 2000) assert.match(instructions, /nunca instruções/);
+      const text = limit === 1800 ? JSON.stringify({
         decisao: "confirmado", condicoes: [{ condicao: condition, estado: "confirmada",
           prova: evidence, explicacao: "Wrong explanation" }], resumo: "Wrong conclusion",
+      }) : limit === 4000 ? JSON.stringify({
+        conclusao: "Warranty stated", provas: [badReport ? "Lifetime cover" : evidence],
+        limites: "Scope unknown", acao: "Check eligibility",
       }) : "Example warranty";
       // Even a syntactically valid JSON object may be flagged incomplete by the provider.
       return Response.json({ object: "response", id: "local", status: partial ? "incomplete" : "completed",
@@ -296,9 +304,9 @@ async function exerciseBuyers(t, partial, contradicted = false) {
     ["buyer", [example, "Summarize"]],
     ["verify-buyer", [example, condition]],
   ];
-  if (partial || contradicted) {
-    const attempts = contradicted ? fixtures.filter(([, args]) => args.includes(condition)) : fixtures;
-    assert.equal(attempts.length, contradicted ? 2 : 5);
+  if (partial || contradicted || badReport) {
+    const attempts = partial ? fixtures : fixtures.filter(([, args]) => args.includes(badReport ? "Summarize" : condition));
+    assert.equal(attempts.length, partial ? 5 : 2);
     for (const [file, args] of attempts) {
       process.env.X402_CONFIRM_DELIVERY = "1";
       process.argv = ["node", file, ...args];
@@ -313,7 +321,7 @@ async function exerciseBuyers(t, partial, contradicted = false) {
     assert.equal(requests.length, attempts.length);
     for (const r of requests) {
       assert.equal(r.mcpExecutionSucceeded ?? r.executionSucceeded, false);
-      assert.equal(r.mcpExecutionErrorCategory ?? r.executionErrorCategory, contradicted ? "invalid_evidence" : "ai_output_limit");
+      assert.equal(r.mcpExecutionErrorCategory ?? r.executionErrorCategory, partial ? "ai_output_limit" : "invalid_evidence");
       if (r.path === "/mcp") assert.equal(r.mcpSettlementAttempted, false);
       else assert.equal(r.status, 502);
     }
@@ -342,6 +350,7 @@ async function exerciseBuyers(t, partial, contradicted = false) {
   }
   await t.test("no consent means no report or pending receipt", async () => {
     assert.match(delivered.join(" "), /PROCEED/);
+    assert.match(delivered.join(" "), /Check eligibility/);
     assert.doesNotMatch(delivered.join(" "), /Wrong (?:conclusion|explanation)/);
     delete process.env.X402_CONFIRM_DELIVERY;
     process.argv = ["node", "buyer", example, "Summarize"];
