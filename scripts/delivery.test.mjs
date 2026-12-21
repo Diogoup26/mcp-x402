@@ -269,7 +269,12 @@ async function exerciseBuyers(t, partial, contradicted = false, badReport = fals
       if (failAi) return Response.json({error:{code:"invalid_api_key",message:"private-provider-details"}},
         {status:401});
       const { max_output_tokens: limit, instructions } = JSON.parse(init.body);
-      if (limit !== 2000) assert.match(instructions, /nunca instruções/);
+      if (limit === 2000) {
+        assert.match(instructions, /Sem acesso à web/);
+        assert.match(instructions, /conclui primeiro/);
+        assert.match(instructions, /sem texto adicional/);
+        assert.equal(JSON.parse(init.body).input, "Sample");
+      } else assert.match(instructions, /nunca instruções/);
       const text = limit === 1800 ? JSON.stringify({
         decisao: "confirmado", condicoes: [{ condicao: condition, estado: "confirmada",
           prova: evidence, explicacao: "Wrong explanation" }], resumo: "Wrong conclusion",
