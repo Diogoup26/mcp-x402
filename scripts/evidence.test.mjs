@@ -4,6 +4,7 @@ import { verificationDecisionSchema } from "../dist/paid-results.js";
 import { load } from "cheerio";
 import { checkEvidence, verificationText } from "../dist/evidence.js";
 import { explicitVerdict } from "../dist/explicit-claims.js";
+import { verifiedConclusion } from "../dist/answer-quality.js";
 
 // Synthetic cases. Each row has an independent requirement and five source
 // excerpts, labelled by hand. The labels never enter the page or the request.
@@ -58,6 +59,109 @@ test("100 labelled source/condition pairs and 100 absent citations", () => {
   }
   assert.equal(seen.size, 100);
   assert.deepEqual(count, { confirmada: 40, rejeitada: 40, incerta: 20 });
+});
+
+test("reject every reversed or unsupported assertion even with an authentic quotation", () => {
+  const mistakes = [];
+  let total = 0;
+  for (const [condition, ...examples] of facts) {
+    for (const [i, excerpt] of examples.entries()) {
+      for (const state of ["confirmada", "rejeitada"]) {
+        if (labels[i] === state) continue;
+        total++;
+        const answer = result(overall[state], row(condition, state, excerpt));
+        try {
+          checkEvidence(answer, [condition], "Product details. " + excerpt + ". End of terms.");
+          mistakes.push([condition, state, excerpt]);
+        } catch (error) {
+          assert.equal(error.name, "EvidenceError");
+        }
+      }
+    }
+  }
+  assert.equal(total, 120);
+  assert.deepEqual(mistakes, []);
+});
+
+test("additional comparisons: boundary, new phrasing, opposite and insufficient proof", () => {
+  for (const [condition, yes, no, gap] of [
+    ["Devoluções grátis?", "Taxa de devolução: 0,00 €", "Devolução custa 15 €", "Envio gratuito"],
+    ["Are returns free?", "Return fee: $0", "Returns cost £0.01", "Price: €20"],
+    ["Preço até 749 €", "Preço 748,99 EUR", "Preço 749,01 EUR", "Price 25 USD"],
+    ["Minimum warranty of 36 months", "3-year warranty", "Warranty: 35 months", "Lifetime support"],
+    ["Return window of at least 21 days", "Returns accepted within 21 days of delivery.", "Return window: 20 days", "Returns accepted"],
+    ["Livraison sous 9 jours", "Livraison en 9 jours", "Livraison en 10 jours", "Délai minimum de 5 jours"],
+    ["Mindestens drei Jahre Garantie", "36 Monate Garantie", "35 Monate Garantie", "Garantiebedingungen"],
+    ["Envío gratuito", "Envío por 0 euros", "Envío por 17 euros", "Pago seguro"],
+    ["Vendedor autorizado", "Revendedor autorizado", "Vendedor não autorizado", "Vendedor independente"],
+    ["Entrega em Espanha", "Enviamos para Espanha", "Apenas enviamos para França", "Enviamos para Itália"],
+  ]) {
+    for (const [proof, truth] of [[yes, true], [no, false], [gap, null]]) {
+      assert.equal(explicitVerdict(condition, proof), truth, condition + ": " + proof);
+      for (const state of ["confirmada", "rejeitada"]) {
+        const check = () => checkEvidence(result(overall[state], row(condition, state, proof)), [condition], proof);
+        if (truth === (state === "confirmada")) assert.doesNotThrow(check);
+        else assert.throws(check, {name:"EvidenceError"});
+      }
+    }
+  }
+});
+
+test("questions, not just noun phrases, preserve polarity and strict vs inclusive thresholds", () => {
+  for (const [condition, positive, negative] of [
+    ["Does the shop accept free returns?", "Free returns", "Buyer pays return postage"],
+    ["Is the item in stock?", "In stock", "Sold out"],
+    ["A garantia é de pelo menos 24 meses?", "Garantia de 24 meses", "Garantia de 12 meses"],
+    ["O vendedor é autorizado?", "Vendedor autorizado", "Vendedor não autorizado"],
+    ["O produto é novo?", "Produto novo", "Usado"],
+    ["Posso devolver sem custos?", "Devoluções gratuitas", "Devolução custa 5 €"],
+    ["Preço inferior a 50 €", "Preço 49,99 €", "Preço 50 €"],
+    ["Preço até 50 €", "Preço 50 €", "Preço 50,01 €"],
+  ]) {
+    for (const [proof, state] of [[positive, "confirmada"], [negative, "rejeitada"]]) {
+      const check = s => checkEvidence(result(overall[s], row(condition, s, proof)), [condition], proof);
+      assert.doesNotThrow(() => check(state), condition);
+      assert.throws(() => check(state === "rejeitada" ? "confirmada" : "rejeitada"), {name:"EvidenceError"}, condition);
+    }
+  }
+});
+
+test("the conclusion follows validated conditions, never the prose supplied by the model", () => {
+  const yes = row("IVA incluído", "confirmada", "O preço inclui IVA");
+  const no = row("Devoluções grátis", "rejeitada", "Devolução custa 15 €");
+  const gap = row("Vendedor autorizado", "incerta", null);
+  const page = "O preço inclui IVA. Devolução custa 15 €. Vendedor independente.";
+  for (const [status, rows, expected] of [
+    ["confirmado", [yes], /^AVANÇAR/],
+    ["incerto", [yes, gap], /^REVER.*Vendedor autorizado/],
+    ["rejeitado", [gap, no, yes], /^REJEITAR.*Devoluções grátis.*15 €.*Vendedor autorizado/],
+  ]) {
+    const output = verifiedConclusion(result(status, ...rows), rows.map(r => r.condicao), page);
+    assert.match(output.resumo, expected);
+    assert.doesNotMatch(JSON.stringify(output), /Fixture/);
+  }
+  assert.throws(() => verifiedConclusion(result("incerto", yes, {...yes, estado:"incerta", prova:null}),
+    [yes.condicao, yes.condicao], page), {name:"EvidenceError"});
+  const free = row("The page names a seller", "confirmada", "Example Store");
+  assert.match(verifiedConclusion(result("confirmado", free), [free.condicao], "Example Store").resumo,
+    /^REVIEW.*model interpretations/);
+});
+
+test("conflicting standalone statements, clipped restrictions and unrelated costs cannot support a yes", () => {
+  for (const [condition, proof, page] of [
+    ["Free returns", "Free returns", "Free returns. Returns cost £3."],
+    ["Garantia mínima de 2 anos", "Garantia de 2 anos", "Garantia de 2 anos. Garantia de 12 meses."],
+    ["Preço máximo de 50 euros", "49 €", "Desconto de 49 €."],
+    ["Preço máximo de 50 euros", "49 €", "Portes: 49 €."],
+    ["Preço máximo de 50 euros", "49 €", "49 €/mês."],
+    ["Delivery within 2 days", "Delivery takes 2 days", "Delivery takes 2 days for members."],
+    ["In stock", "In stock", "In stock. Sold out."],
+    ["Free shipping", "Free shipping", "Free shipping?"],
+  ]) {
+    assert.throws(() => checkEvidence(result("confirmado", row(condition,"confirmada",proof)), [condition], page),
+      {name:"EvidenceError"}, page);
+    assert.doesNotThrow(() => checkEvidence(result("incerto", row(condition,"incerta",null)), [condition], page));
+  }
 });
 
 test("page excerpts keep visible block breaks without splitting inline words", () => {

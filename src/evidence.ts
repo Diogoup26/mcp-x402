@@ -1,6 +1,6 @@
 import type { VerificationDecision } from "./paid-results.js";
 import type { CheerioAPI } from "cheerio";
-import { explicitVerdict, ambiguousSupport } from "./explicit-claims.js";
+import { explicitVerdict, comparable, requirement } from "./explicit-claims.js";
 
 export class EvidenceError extends Error {
   constructor() {
@@ -53,13 +53,18 @@ function citationBoundaries(page: string) {
 // conditional or multi-product sentence is not enough to infer availability.
 function stockState(value: string): boolean | null {
   const phrase = normalize(value).toLowerCase().replace(/[.!]+$/u, "");
-  if (/^(?:(?:the )?(?:product|item) (?:is )?)?in stock(?: now)?$/u.test(phrase) ||
+  if (/^(?:(?:the )?(?:product|item) (?:is )?)?in stock(?: now| today)?$/u.test(phrase) ||
+      /^(?:available now|stock disponible|disponible en magasin|previously (?:sold out|unavailable), now in stock)$/u.test(phrase) ||
       /^(?:(?:(?:o|este) )?(?:produto|artigo) (?:está )?)?em (?:stock|estoque)$/u.test(phrase) ||
       /^(?:en stock|auf lager)$/u.test(phrase)) return true;
   if (/^(?:(?:the )?(?:product|item) (?:is )?)?(?:sold out|out of stock|not in stock)$/u.test(phrase) ||
       /^(?:(?:(?:o|este) )?(?:produto|artigo) )?(?:(?:está )?(?:esgotad[oa]|sem stock|sem estoque)|não (?:está|se encontra) em (?:stock|estoque))$/u.test(phrase) ||
-      /^(?:agotad[oa]|sin stock|rupture de stock|ausverkauft|nicht auf lager)$/u.test(phrase)) return false;
+      /^(?:agotad[oa]|sin stock|rupture de stock|indisponible|ausverkauft|nicht auf lager|available next (?:month|year|week) only)$/u.test(phrase)) return false;
   return null;
+}
+
+export function directComparison(condition: string) {
+  return stockState(requirement(condition)) !== null || comparable(condition);
 }
 
 // Check each match in context. A trimmed quote can be verbatim and still
@@ -81,7 +86,12 @@ function containsQuote(page: string, quote: string, boundaries: ReadonlySet<numb
   for (let at = page.indexOf(quote); at !== -1; at = page.indexOf(quote, at + 1)) {
     if (!boundaries.has(at) || !boundaries.has(at + quote.length)) continue;
     if (dropsNegation(page.slice(Math.max(0, at - 48), at), quote, stock !== null)) continue;
+    const before = page.slice(Math.max(0, at - 64), at);
+    if (/^(?:€\s*)?\d[\d.,]*\s*(?:€|eur|euros?)?$/iu.test(quote) &&
+      /(?:^| )(?:shipping|delivery|portes|frete|envio|poupança|poupa|save|instalment|prestaç[ãa]o|discount|desconto|returns?|devolução|was)(?: costs?| custa| de)?[: ]+$/iu.test(before)) continue;
+    if (/(?:^| )(?:from|starting at|up to|a partir de|até|desconto de|discount of|previously|anteriormente|formerly|example|exemplo|nicht|kein|sin|aucun|pas de|if|se)[: ]+$/iu.test(before)) continue;
     const tail = page.slice(at + quote.length, at + quote.length + 80);
+    if (/^(?:\?|\/(?:mês|month|mo|dia)|(?:,? |[:;] )(?:if|se|unless|desde que|a partir de|for|para|on orders|over|or more|or less|por mês|per month|per day|mensais|minimum|mínimo|máximo|em prestações|excluding|except|sauf|nur|solo)(?: |[.!,;]|$))/iu.test(tail)) continue;
     // Keep exclusions and restrictions attached to the offer, not the next sentence.
     if (/^(?:,? |[:;] )(?:não (?:incluíd[oa]s?|disponível|se aplica)|(?:is |are )?(?:not |no longer )|except |excluding |exceto |salvo |apenas (?:para|em|se|a partir de) |only (?:for|if|on|when) )/iu.test(tail)) continue;
     return true;
@@ -93,26 +103,37 @@ export function checkEvidence(decision: VerificationDecision, requested: string[
   const rows = decision.condicoes;
   if (!requested.length || rows.length !== requested.length) throw new EvidenceError();
   const remaining = requested.map(normalize);
+  const states = new Map<string, string>();
   const page = normalize(pageText);
   const boundaries = citationBoundaries(page);
+  const sentences = page.split(/(?:[.!;]\s+|\s+[|•]\s+)/u).filter(s => s.length > 0 && s.length <= 300);
   for (const row of rows) {
-    const index = remaining.indexOf(normalize(row.condicao));
+    const condition = normalize(row.condicao);
+    const index = remaining.indexOf(condition);
     if (index < 0) throw new EvidenceError();
+    if (states.has(condition) && states.get(condition) !== row.estado) throw new EvidenceError();
+    states.set(condition, row.estado);
     remaining.splice(index, 1);
     if (row.estado === "incerta") {
       if (row.prova !== null) throw new EvidenceError();
     } else {
       if (row.prova === null || !containsQuote(page, normalize(row.prova), boundaries)) throw new EvidenceError();
-      const desired = stockState(row.condicao);
+      const desired = stockState(requirement(row.condicao));
       const observed = stockState(row.prova);
       const expected = desired !== null && observed !== null
         ? desired === observed
         : explicitVerdict(row.condicao, row.prova);
-      if (expected === null && row.estado === "confirmada" && ambiguousSupport(row.condicao, row.prova)) {
+      if (expected === null && directComparison(row.condicao)) {
         throw new EvidenceError();
       }
-      if (expected !== null && expected !== (row.estado === "confirmada")) {
-        throw new EvidenceError();
+      if (expected !== null) {
+        if (expected !== (row.estado === "confirmada")) throw new EvidenceError();
+        for (const sentence of sentences) {
+          const other = desired !== null ? stockState(sentence) : explicitVerdict(row.condicao, sentence);
+          if (other !== null && (desired !== null ? desired === other : other) !== expected) {
+            throw new EvidenceError();
+          }
+        }
       }
     }
   }

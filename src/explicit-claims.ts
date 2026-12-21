@@ -2,7 +2,7 @@
 // different subject, an unsupported unit or the absence of a match.
 function clause(text: string) {
   return text.normalize("NFC").replace(/\s+/gu, " ").trim().toLowerCase()
-    .replace(/[’]/gu, "'").replace(/[.!?]$/u, "");
+    .replace(/[’]/gu, "'").replace(/[.!]$/u, "");
 }
 
 function cents(value: string) {
@@ -24,7 +24,42 @@ function destination(text: string) {
   return match && { key: "ships:" + match[2], positive: !match[1] };
 }
 
+// Compare like with like. Paying for delivery says nothing about refunds.
+const policies: [string, RegExp, RegExp][] = [
+  ["free-returns",
+    /^(?:devoluç(?:ão|ões) (?:grátis|gratuita|sem custos)|retours? (?:gratuits?|sans frais)|devoluciones gratis|kostenlose rücksendung|free return shipping)$/u,
+    /^(?:retours? aux frais du client|(?:o )?comprador paga (?:os portes de devolução|a devolução)|devolução paga|customer pays return shipping)$/u],
+  ["shipping-cost",
+    /^(?:envío (?:gratuito|gratis)|gastos de envío incluidos|kostenloser versand|versand (?:gratis|kostenlos|inklusive)|livraison gratuite)$/u,
+    /^(?:el cliente paga el envío|versand gegen gebühr|envío de pago|livraison payante)$/u],
+  ["authorization",
+    /^(?:(?:the )?seller is authori[sz]ed|authori[sz]ed (?:retailer|reseller|dealer|seller)|manufacturer-approved (?:seller|dealer)|(?:re)?vendeur agréé|distributeur agréé|(?:re)?vendedor autorizado)$/u,
+    /^(?:(?:the )?seller is not authori[sz]ed|unauthori[sz]ed (?:dealer|seller|retailer|reseller)|no manufacturer authori[sz]ation|(?:re)?vendeur non agréé|aucun agrément|(?:re)?vendedor não autorizado)$/u],
+  ["new",
+    /^(?:(?:producto|artículo) nuevo|sin estrenar|neuware|fabrikneu|neu und unbenutzt|(?:produto|artigo) novo|(?:brand )?new (?:product|item))$/u,
+    /^(?:(?:(?:producto|artículo|produto|artigo) )?(?:usado|reacondicionado|recondicionado)|gebraucht|generalüberholt|(?:used|refurbished) (?:product|item))$/u],
+  ["card",
+    /^(?:(?:admite|se aceptan?|aceptamos) tarjetas?|pago con tarjeta|aceita cartão|cards accepted)$/u,
+    /^(?:solo efectivo|no se (?:admiten|aceptan) tarjetas|apenas dinheiro|cash only)$/u],
+];
+
 function policy(text: string): { key: string; positive: boolean } | null {
+  text = text.replace(/^(?:o )?((?:re)?vendedor|artigo|produto) (não )?é /u, "$1 $2");
+  for (const [key, yes, no] of policies) {
+    if (yes.test(text)) return { key, positive: true };
+    if (no.test(text)) return { key, positive: false };
+  }
+  const fee = /^(returns? (?:costs?|fee:?)|return shipping costs|frais de retour de|devolução (?:custa|de)|taxa de devolução:?|envío por|versand kostet|shipping costs) (?:[€£$] ?(\d{1,9}(?:[.,]\d{1,2})?)|(\d{1,9}(?:[.,]\d{1,2})?) ?(?:[€£$]|euros?|eur|gbp|usd))$/u.exec(text);
+  if (fee) return {
+    key: /^(?:envío|versand|shipping)/u.test(text) ? "shipping-cost" : "free-returns",
+    positive: cents((fee[2] ?? fee[3])!) === 0,
+  };
+  const excludes = /^(?:excluímos|não entregamos em|we do not ship to) ([\p{L}-]+)$/u.exec(text);
+  if (excludes) return { key: "ships:" + excludes[1], positive: false };
+  if (/^(?:entregamos|enviamos|entrega|envio) (?:em|para) portugal continental$/u.test(text)) {
+    return { key: "ships:portugal", positive: true };
+  }
+  text = text.replace(/^(?:o vendedor )?\(([^()]+)\)$/u, "$1");
   // A finite return window still permits returns. Preserve its duration for
   // a separate minimum-window comparison when the buyer requests one.
   text = text.replace(/ (?:no prazo de|em|within) \d{1,4} (?:dias?|days?)$/u, (suffix) =>
@@ -67,80 +102,103 @@ function policy(text: string): { key: string; positive: boolean } | null {
 
 // Convert only explicitly compatible durations, never working days into hours.
 const quantities = new Map([
-  ["um", 1], ["uma", 1], ["one", 1], ["a", 1], ["dois", 2], ["duas", 2], ["two", 2],
+  ["ein", 1], ["zwei", 2], ["drei", 3], ["vier", 4], ["fünf", 5], ["um", 1], ["uma", 1], ["one", 1], ["a", 1], ["dois", 2], ["duas", 2], ["two", 2],
   ["três", 3], ["three", 3], ["quatro", 4], ["four", 4], ["cinco", 5], ["five", 5],
   ["seis", 6], ["six", 6], ["doze", 12], ["twelve", 12],
 ]);
 
 function duration(token: string, units: "months" | "hours") {
-  const match = /^(\d{1,5}|[\p{L}]+)[ -](meses|mês|anos?|months?|years?|horas?|hours?|h|dias?|days?)$/u.exec(token);
+  const match = /^(\d{1,5}|[\p{L}]+)[ -](monate?|jahre?|jours?|meses|mês|anos?|months?|years?|horas?|hours?|h|dias?|days?)$/u.exec(token);
   if (!match) return null;
   const n = quantities.get(match[1]!) ?? Number(match[1]);
   if (!Number.isSafeInteger(n)) return null;
   const unit = match[2]!;
   if (units === "months") {
-    if (/^(?:anos?|years?)$/u.test(unit)) return n * 12;
-    return /^(?:meses|mês|months?)$/u.test(unit) ? n : null;
+    if (/^(?:jahre?|anos?|years?)$/u.test(unit)) return n * 12;
+    return /^(?:monate?|meses|mês|months?)$/u.test(unit) ? n : null;
   }
-  if (/^(?:dias?|days?)$/u.test(unit)) return n * 24;
+  if (/^(?:jours?|dias?|days?)$/u.test(unit)) return n * 24;
   return /^(?:horas?|hours?|h)$/u.test(unit) ? n : null;
 }
 
 function warranty(text: string) {
-  if (/^(?:sem garantia|no warranty)$/u.test(text)) return 0;
+  if (/^(?:sem garantia|no warranty|keine garantie)$/u.test(text)) return 0;
   const part = /^(?:(?:(?:a )?|(?:o )?período de |todos os produtos têm )garantia(?: dura| de| é de|:)? (?:só |apenas )?|warranty(?: of| lasts|:)? (?:only )?)(.+)$/u.exec(text)
-    ?? /^(.+) warranty$/u.exec(text);
+    ?? /^(.+) (?:warranty|garantie)$/u.exec(text);
   return part ? duration(part[1]!, "months") : null;
 }
 
-const maxPrice = /^(?:preço máximo de|preço até|maximum price(?: of)?|price at most) (\d{1,9}(?:[.,]\d{1,2})?) ?(?:€|euros?|eur)$/u;
-const minimumWarranty = /^(?:garantia (?:mínima de|de pelo menos)|warranty (?:lasts |of )?at least) (.+)$/u;
+const maxPrice = /^(?:preço máximo de|preço até|maximum price(?: of)?|price at most|preis höchstens) (\d{1,9}(?:[.,]\d{1,2})?) ?(?:€|euros?|eur)$/u;
+const belowPrice = /^(?:preço (?:inferior a|abaixo de)|price (?:below|under|less than)) (\d{1,9}(?:[.,]\d{1,2})?) ?(?:€|euros?|eur)$/u;
+const minimumWarranty = /^(?:garantia (?:mínima de|de pelo menos)|warranty (?:lasts |of )?at least|minimum warranty of) (.+)$/u;
 const exactWarranty = /^(?:(?:tem )?garantia de|warranty of) (.+)$/u;
-const deliveryLimit = /^(?:entrega em (.+) ou menos|entrega (?:em até|até|no máximo em) (.+)|delivery (?:within|in at most) (.+))$/u;
-const minimumWindow = /^(?:prazo (?:mínimo de devolução de|de devolução de pelo menos)|devolução em pelo menos|return window of at least) (\d{1,4}) (?:dias?|days?)$/u;
+const deliveryLimit = /^(?:entrega em (.+) ou menos|entrega (?:em até|até|no máximo em) (.+)|(?:delivery (?:within|in at most)|livraison sous) (.+))$/u;
+const minimumWindow = /^(?:prazo (?:mínimo de devolução de|de devolução de pelo menos)|devolução em pelo menos|return window of at least|(?:the )?return period is at least|devolución durante) (\d{1,4}) (?:dias?|days?|días?)$/u;
+const returnLimit = /^devolução em (\d{1,4}) dias? ou mais$/u;
+const germanWarranty = /^mindestens (.+) garantie$/u;
 
-// Don't treat a missing parse as a contradiction. Block clear mismatches
-// between comparable fields and ambiguous qualifications on affirmative claims.
-// Longer, free-form descriptions still need the model and a verbatim quote.
-export function ambiguousSupport(condition: string, citation: string) {
-  const need = clause(condition);
-  const proof = clause(citation);
-  const requested = policy(need);
-  if (requested) {
-    const found = policy(proof);
-    if (found) return found.key !== requested.key;
-    // Unparsed exclusions and conditions cannot establish an unconditional yes.
-    return /(?:^|[\s,])(?:não|nunca|exceto|excluindo|salvo|apenas|só|somente|except|unless|not|never|only|excluding|se|if|desde que|a partir de)(?:\s|$)/u.test(proof);
-  }
-  if (maxPrice.test(need) || minimumWindow.test(need)) return true;
-  const period = minimumWarranty.exec(need) ?? exactWarranty.exec(need);
-  if (period && duration(period[1]!, "months") !== null) {
-    // A longer warranty can be consistent with "has a 2 year warranty".
-    return !exactWarranty.test(need) || warranty(proof) === null;
-  }
+export function requirement(condition: string) {
+  return clause(condition).replace(/\?$/u, "")
+    .replace(/^(?:o )?preço (?:é |está )?(?=até |inferior a |abaixo de )/u, "preço ")
+    .replace(/^(?:a )?garantia (?:é )?(?:de )?pelo menos /u, "garantia mínima de ")
+    .replace(/^(?:o )?((?:re)?vendedor|artigo|produto) é /u, "$1 ")
+    .replace(/^(?:the |is the )?(?:item|product) (?:is )?(new|used|refurbished)$/u, "$1 item")
+    .replace(/^(?:posso devolver|devolver|devolução) (?:gratuitamente|sem custos|grátis)$/u, "devoluções gratuitas")
+    .replace(/^(?:does (?:the )?(?:seller|shop|store)|do (?:they|you)) (?:offer|accept) (free )?returns$/u, "$1returns")
+    .replace(/^(?:o produto tem |o artigo tem |tem )(garantia mínima de .+)$/u, "$1")
+    .replace(/^at least (.+) (?:of )?warranty$/u, "warranty at least $1")
+    .replace(/^(?:the offer includes a |a )(.+) warranty$/u, "warranty of $1")
+    .replace(/^(?:is (?:the )?seller authorized|(?:the )?seller is an authorized (?:manufacturer )?reseller)$/u, "seller is authorized")
+    .replace(/^(?:as )?devoluções (?:são )?grátis$/u, "devoluções gratuitas")
+    .replace(/^are returns free$/u, "free returns")
+    .replace(/^is shipping free$/u, "free shipping")
+    .replace(/^is (?:the )?(?:item |product )?in stock$/u, "in stock");
+}
+
+// For a recognized comparison, require positive support in BOTH directions.
+// A failed parse is not a negative answer. Never convert it to a rejection.
+export function comparable(condition: string) {
+  const need = requirement(condition);
+  const period = minimumWarranty.exec(need) ?? germanWarranty.exec(need) ?? exactWarranty.exec(need);
   const eta = deliveryLimit.exec(need);
-  return !!eta && duration((eta[1] ?? eta[2] ?? eta[3])!, "hours") !== null;
+  return !!policy(need) || maxPrice.test(need) || belowPrice.test(need) || minimumWindow.test(need) || returnLimit.test(need)
+    || (!!period && duration(period[1]!, "months") !== null)
+    || (!!eta && duration((eta[1] ?? eta[2] ?? eta[3])!, "hours") !== null);
 }
 
 export function explicitVerdict(condition: string, citation: string): boolean | null {
-  const need = clause(condition);
+  const need = requirement(condition);
   const proof = clause(citation);
   const wanted = policy(need);
   const actual = policy(proof);
   if (wanted && actual && wanted.key === actual.key) return wanted.positive === actual.positive;
+  if (wanted?.key.startsWith("ships:")) {
+    const place = wanted.key.slice(6);
+    const list = /^(?:(?:só|apenas) )?(?:entregamos|enviamos) (?:em|para) (?:os? |as? )?([\p{L}-]+)(?: e (?:os? |as? )?([\p{L}-]+))?$/u.exec(proof);
+    if (list && list.slice(1).includes(place)) return wanted.positive;
+    // Two distinct countries, not a city vs. its country.
+    const countries = new Set(["portugal", "espanha", "frança", "alemanha", "itália"]);
+    if (list && /^(só|apenas) /u.test(proof) && countries.has(place) &&
+      list.slice(1).every(p => !p || countries.has(p))) return !wanted.positive;
+  }
 
   // EURO amounts only. A discount, instalment, lower bound or range isn't a price.
   const max = maxPrice.exec(need);
-  const price = /^(?:(?:o )?preço(?: é| de|:)? |(?:the )?price(?: is|:)? )?(\d{1,9}(?:[.,]\d{1,2})?) ?(?:€|euros?|eur)$/u.exec(proof)
+  const price = /^(?:(?:o )?preço(?: é| de|:)? |preis:? |(?:the )?price(?: is|:)? )?(\d{1,9}(?:[.,]\d{1,2})?) ?(?:€|euros?|eur)$/u.exec(proof)
     ?? /^(?:(?:the )?price(?: is|:)? |(?:o )?preço(?: é|:)? )?€ ?(\d{1,9}(?:[.,]\d{1,2})?)$/u.exec(proof);
   if (max && price) return cents(price[1]!) <= cents(max[1]!);
+  const below = belowPrice.exec(need);
+  if (below && price) return cents(price[1]!) < cents(below[1]!);
 
-  const min = minimumWarranty.exec(need);
+  const min = minimumWarranty.exec(need) ?? germanWarranty.exec(need);
   const exact = exactWarranty.exec(need);
   const bound = min ?? exact;
   if (bound) {
     const required = duration(bound[1]!, "months");
-    const stated = warranty(proof);
+    const stated = warranty(proof.replace(/^includes a (.+) limited warranty$/u, "$1 warranty"));
+    // Disjoint ranges only: no assumption that a month is exactly 30 days.
+    const short = /^(?:warranty (?:lasts|of)|garantia de) (\d{1,5}) (?:days?|dias?)$/u.exec(proof);
+    if (short && required !== null && Number(short[1]) < 28 * required) return false;
     if (required !== null && stated !== null) {
       // A longer period does not contradict a non-minimum requirement.
       if (exact && stated > required) return null;
@@ -149,14 +207,22 @@ export function explicitVerdict(condition: string, citation: string): boolean | 
   }
 
   const limit = deliveryLimit.exec(need);
-  const arrival = /^(?:(?:a )?entrega (?:demora|em|leva)|prazo de entrega(?: de|:)?|delivery (?:in|takes)) (.+)$/u.exec(proof);
+  const arrival = /^(?:(?:a )?entrega (?:demora|em|leva)|prazo de entrega(?: de|:)?|delivery (?:in|takes)|livraison en|délai minimum de) (.+)$/u.exec(proof);
   if (limit && arrival) {
     const hours = duration((limit[1] ?? limit[2] ?? limit[3])!, "hours");
     const eta = duration(arrival[1]!, "hours");
-    if (hours !== null && eta !== null) return eta <= hours;
+    if (hours !== null && eta !== null) {
+      if (proof.startsWith("délai minimum") && eta <= hours) return null;
+      return eta <= hours;
+    }
   }
 
-  const days = minimumWindow.exec(need);
-  const window = /^(?:(?:o )?prazo de devolução (?:é de |de )?|return window(?: of|:)? )(\d{1,4}) (?:dias?|days?)$/u.exec(proof);
+  const days = minimumWindow.exec(need) ?? returnLimit.exec(need);
+  if (days && Number(days[1]) > 0 && ((actual?.key === "returns" && !actual.positive)
+    || /^(?:venta final sin devolución|sem devoluções)$/u.test(proof))) return false;
+  const window = /^(?:(?:o )?prazo de devolução (?:é de |de )?|return window(?: of|:)? |pode devolver em |returns accepted within )(\d{1,4}) (?:dias?|days?)(?: of delivery)?$/u.exec(proof)
+    ?? /^(\d{1,4}) días? para devolver$/u.exec(proof)
+    ?? (/^devolução em /u.test(need) ? /^prazo (?:máximo )?de (\d{1,4}) dias?$/u.exec(proof) : null)
+    ?? (/^devolución durante /u.test(need) ? /^(?:solo|plazo de) (\d{1,4}) días?$/u.exec(proof) : null);
   return days && window ? Number(window[1]) >= Number(days[1]) : null;
 }

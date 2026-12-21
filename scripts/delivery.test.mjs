@@ -175,13 +175,13 @@ test("both transports block a contradicted claim after verification, before sett
 
 // A fresh loopback server and fixture state for each scenario.
 async function exerciseBuyers(t, partial, contradicted = false) {
-  const condition = contradicted ? "Envio gratuito" : "Warranty";
-  const evidence = contradicted ? "O envio custa 7 euros" : "Warranty for twelve months";
+  const condition = contradicted ? "Envio gratuito" : "Warranty at least 1 year";
+  const evidence = contradicted ? "O envio custa 7 euros" : "Warranty of twelve months";
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
   const env = process.env, argv = process.argv, exit = process.exitCode;
   const nativeFetch = globalThis.fetch, listen = http.Server.prototype.listen, lookup = dns.lookup;
   let server, local, payments = 0, executions = 0, failReport = false, failAi = false;
-  const feedback = [], observedOutput = [], catalogue = [];
+  const feedback = [], observedOutput = [], catalogue = [], delivered = [];
   const rows = [], posts = [], errors = [], blocked = [];
   process.env = {
     RAILWAY_ENVIRONMENT_NAME: "production", OPENAI_MODEL: "test-model",
@@ -239,6 +239,7 @@ async function exerciseBuyers(t, partial, contradicted = false) {
       });
       // Simulate the URL visible outside the loopback transport.
       Object.defineProperty(response, "url", { value: url.href });
+      if (response.ok && response.headers.has("payment-response")) delivered.push(await response.clone().text());
       return response;
     }
     if (url.hostname === "api.cdp.coinbase.com") {
@@ -266,7 +267,7 @@ async function exerciseBuyers(t, partial, contradicted = false) {
         {status:401});
       const text = JSON.parse(init.body).max_output_tokens === 1800 ? JSON.stringify({
         decisao: "confirmado", condicoes: [{ condicao: condition, estado: "confirmada",
-          prova: evidence, explicacao: "Shown" }], resumo: "Yes",
+          prova: evidence, explicacao: "Wrong explanation" }], resumo: "Wrong conclusion",
       }) : "Example warranty";
       // Even a syntactically valid JSON object may be flagged incomplete by the provider.
       return Response.json({ object: "response", id: "local", status: partial ? "incomplete" : "completed",
@@ -340,6 +341,8 @@ async function exerciseBuyers(t, partial, contradicted = false) {
     });
   }
   await t.test("no consent means no report or pending receipt", async () => {
+    assert.match(delivered.join(" "), /PROCEED/);
+    assert.doesNotMatch(delivered.join(" "), /Wrong (?:conclusion|explanation)/);
     delete process.env.X402_CONFIRM_DELIVERY;
     process.argv = ["node", "buyer", example, "Summarize"];
     await import("../dist/buyer.js?off");

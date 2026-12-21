@@ -74,7 +74,7 @@ Example result:
   "title": "Refurbished Laptop Offer — Example Seller",
   "verifiedAt": "2026-01-01T00:00:00.000Z",
   "decisao": {
-    "decisao": "incerto",
+    "decisao": "rejeitado",
     "condicoes": [
       {
         "condicao": "The offer includes a 12-month warranty.",
@@ -95,7 +95,7 @@ Example result:
         "explicacao": "The page provides no evidence of manufacturer authorization."
       }
     ],
-    "resumo": "The warranty is confirmed, the return-period requirement is rejected, and reseller authorization remains uncertain."
+    "resumo": "REJECT — the return window is 14 days, not the required 30. Check reseller authorization separately."
   },
   "verificationId": "00000000-0000-4000-8000-000000000000",
   "pageHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -175,6 +175,14 @@ Give it a public URL and one or more concrete conditions. It returns a decision 
 - `confirmado` — the page clearly proves the condition.
 - `rejeitado` — the page clearly contradicts the condition.
 - `incerto` — the page does not provide enough evidence.
+
+All requested conditions are mandatory. A contradiction takes priority over an unknown.
+The server renders the recommendation in `decisao.resumo`: reject on any contradiction,
+review if evidence is missing or support relies on free-form interpretation, otherwise
+proceed only with respect to the stated conditions. No actual purchase is made.
+The checks compare excerpts with the extracted
+text and apply additional rules for recognized commercial terms. Unrecognized wording
+still relies on model interpretation. A page claim is not independent proof of authenticity.
 
 Each result includes the final source URL, page title, verification timestamp, condition-by-condition explanation, and a short quoted proof where available.
 

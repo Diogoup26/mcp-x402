@@ -41,7 +41,7 @@ export const VERIFICATION_PREVIEW_CASES = {
       title: "Refurbished Laptop Offer — Example Seller",
       verifiedAt: "2026-01-01T00:00:00.000Z",
       decisao: {
-        decisao: "incerto",
+        decisao: "rejeitado",
         condicoes: [
           {
             condicao: "The offer includes a 12-month warranty.",
@@ -65,7 +65,7 @@ export const VERIFICATION_PREVIEW_CASES = {
           },
         ],
         resumo:
-          "The warranty is confirmed, the return requirement is rejected and delivery remains uncertain.",
+          "REJECT — the return window is 14 days, not the required 30. Check delivery separately.",
       },
       verificationId: "00000000-0000-4000-8000-000000000000",
       pageHash:
@@ -88,7 +88,7 @@ export const VERIFICATION_PREVIEW_CASES = {
       title: "About Example Seller",
       verifiedAt: "2026-01-01T00:00:00.000Z",
       decisao: {
-        decisao: "incerto",
+        decisao: "rejeitado",
         condicoes: [
           {
             condicao: "The page identifies the legal seller.",
@@ -110,7 +110,7 @@ export const VERIFICATION_PREVIEW_CASES = {
           },
         ],
         resumo:
-          "The seller is named, manufacturer authorization is rejected and registration remains uncertain.",
+          "REJECT — the seller disclaims manufacturer authorization. Check registration separately.",
       },
       verificationId: "11111111-1111-4111-8111-111111111111",
       pageHash:
@@ -133,7 +133,7 @@ export const VERIFICATION_PREVIEW_CASES = {
       title: "Example Service Terms",
       verifiedAt: "2026-01-01T00:00:00.000Z",
       decisao: {
-        decisao: "incerto",
+        decisao: "rejeitado",
         condicoes: [
           {
             condicao: "The policy states how personal data is deleted.",
@@ -155,7 +155,7 @@ export const VERIFICATION_PREVIEW_CASES = {
           },
         ],
         resumo:
-          "Data deletion is confirmed, penalty-free cancellation is rejected and support timing remains uncertain.",
+          "REJECT — early cancellation incurs a fee. Confirm support response time separately.",
       },
       verificationId: "22222222-2222-4222-8222-222222222222",
       pageHash:
@@ -232,7 +232,7 @@ export const BAZAAR_TOOL_EXAMPLES = {
       title: "Refurbished Laptop Offer — Example Seller",
       verifiedAt: "2026-01-01T00:00:00.000Z",
       decisao: {
-        decisao: "incerto",
+        decisao: "rejeitado",
         condicoes: [
           {
             condicao: "The offer includes a 12-month warranty.",
@@ -257,7 +257,7 @@ export const BAZAAR_TOOL_EXAMPLES = {
           },
         ],
         resumo:
-          "The warranty is confirmed, the return-period requirement is rejected, and reseller authorization remains uncertain.",
+          "REJECT — the return window is 14 days, not the required 30. Check reseller authorization separately.",
       },
       verificationId: "00000000-0000-4000-8000-000000000000",
       pageHash:
