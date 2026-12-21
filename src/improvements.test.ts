@@ -161,6 +161,8 @@ test("publishes three free buyer-oriented verification previews", () => {
   for (const useCase of VERIFICATION_USE_CASES) {
     const preview = VERIFICATION_PREVIEW_CASES[useCase];
     assert.equal(preview.input.condicoes.length, 3);
+    assert.equal(preview.output.decisao.decisao, "rejeitado");
+    assert.match(preview.output.decisao.resumo, /^REJECT/);
     assert.deepEqual(
       preview.output.decisao.condicoes.map(({ estado }) => estado),
       ["confirmada", "rejeitada", "incerta"],
@@ -170,6 +172,7 @@ test("publishes three free buyer-oriented verification previews", () => {
 });
 
 test("publishes machine-readable Bazaar input and output examples", () => {
+  assert.equal(BAZAAR_TOOL_EXAMPLES.verificar_condicoes.output.decisao.decisao, "rejeitado");
   assert.equal(
     BAZAAR_TOOL_EXAMPLES.verificar_condicoes.input.condicoes.length,
     3,
