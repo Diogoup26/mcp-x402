@@ -1,4 +1,5 @@
-import { checkEvidence, directComparison } from "./evidence.js";
+import * as z from "zod/v4";
+import { checkEvidence, checkQuotes, directComparison, EvidenceError } from "./evidence.js";
 import type { VerificationDecision } from "./paid-results.js";
 
 // Keep the public result contracts. Do not rely on free-form prose to decide
@@ -39,4 +40,46 @@ export function verifiedConclusion(decision: VerificationDecision, requested: st
         : (pt ? "A página contradiz " : "The page contradicts ")) + JSON.stringify(r.condicao) + ": " + JSON.stringify(r.prova),
   }));
   return { decisao: decision.decisao, condicoes, resumo: summary.join(" ") };
+}
+
+const line = z.string().trim().min(1).max(1200).regex(/^[^\r\n]+$/u);
+const analysis = z.object({
+  conclusao: line,
+  provas: z.array(line).min(1).max(8),
+  limites: line,
+  acao: line,
+}).strict();
+
+// Facts are excerpts, not model paraphrases. Summary and action are explicitly
+// interpretations, not a second decision-verification API.
+export function pageReport(raw: string, page: string) {
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { throw new EvidenceError(); }
+  const parsed = analysis.safeParse(value);
+  if (!parsed.success) throw new EvidenceError();
+  const { conclusao, provas, limites, acao } = parsed.data;
+  checkQuotes(provas, page);
+  if (directComparison(conclusao)) {
+    // A standalone verifiable assertion cannot rely on an unrelated excerpt.
+    let supported = false;
+    for (const prova of provas) {
+      try {
+        checkEvidence({
+          decisao: "confirmado", resumo: "",
+          condicoes: [{ condicao: conclusao, estado: "confirmada", prova, explicacao: "" }],
+        }, [conclusao], page);
+        supported = true;
+        break;
+      } catch (error) {
+        if (!(error instanceof EvidenceError)) throw error;
+      }
+    }
+    if (!supported) throw new EvidenceError();
+  }
+  return [
+    "1. Resumo — conclusão da análise: " + conclusao,
+    "2. Factos principais — excertos da página:\n" + provas.map(q => "- " + JSON.stringify(q)).join("\n"),
+    "3. Riscos ou limitações: " + limites,
+    "4. Ações recomendadas: " + acao,
+  ].join("\n\n");
 }
