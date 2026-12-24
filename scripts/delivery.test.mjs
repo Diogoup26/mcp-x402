@@ -10,6 +10,46 @@ import { DeliveryRegistry, deliveryInput } from "../dist/delivery.js";
 import { DeliveryReporter } from "../dist/delivery-buyer.js";
 import { APIConnectionError, APIConnectionTimeoutError } from "openai";
 import { inferenceFailure, inspectModel, requireAnswer } from "../dist/inference.js";
+import { FacilitatorTimeoutError, FacilitatorResponseError, VerifyError } from "@x402/core/types";
+import { rejectionCategory, verificationException } from "../dist/verification-diagnostics.js";
+import { countPayment, paymentCounts } from "./railway-record.mjs";
+
+test("only fixed verification labels survive the SDK and the offline summary", () => {
+  const counts = paymentCounts();
+  for (const [reason, expected] of [
+    ["invalid_exact_evm_recipient_mismatch", "recipient_mismatch"],
+    ["invalid_exact_evm_network_mismatch", "network_mismatch"],
+    ["invalid_exact_evm_payload_authorization_value_mismatch", "amount_mismatch"],
+    ["invalid_exact_evm_payload_authorization_valid_after", "valid_after"],
+    ["invalid_exact_evm_payload_authorization_valid_before", "valid_before"],
+    ["invalid_exact_evm_signature", "signature_invalid"],
+    ["invalid_exact_evm_nonce_already_used", "nonce_used"],
+    ["insufficient_funds", "insufficient_funds"],
+    ["insufficient_funds private-test-marker", "rejected_unknown"],
+    ["__proto__", "rejected_unknown"], [null, "rejected_unknown"],
+  ]) {
+    const category = rejectionCategory(reason);
+    assert.equal(category, expected);
+    countPayment(counts, { path: "/analyze", paymentOutcome: "verification_failed",
+      verificationFailureCategory: category });
+  }
+  for (const raw of ["__proto__", "private-test-marker", undefined]) {
+    countPayment(counts, { path: "/mcp", mcpPaymentOutcome: "verification_failed",
+      verificationFailureCategory: raw });
+  }
+  assert.equal(counts.verificationFailed, 14);
+  assert.equal(counts.verificationReasons.other, 2);
+  assert.equal(counts.verificationReasons.unknown, 1);
+  assert.equal(counts.verificationReasons.rejected_unknown, 3);
+  assert.doesNotMatch(JSON.stringify(counts), /private-test-marker|__proto__/);
+  assert.equal(verificationException(new Error("insufficient_funds")), "verification_exception");
+  assert.equal(verificationException(new FacilitatorTimeoutError("verify", 1)), "facilitator_timeout");
+  assert.equal(verificationException(new FacilitatorResponseError("private")), "facilitator_response");
+  for (const [status, expected] of [[401, "facilitator_access"], [403, "facilitator_access"],
+    [429, "facilitator_limit"], [503, "facilitator_server"]]) {
+    assert.equal(verificationException(new VerifyError(status, { invalidReason: "private" })), expected);
+  }
+});
 
 test("classifies structured AI failures without copying private provider details", () => {
   for (const [status, code, category] of [
@@ -176,14 +216,18 @@ test("both transports block a contradicted claim after verification, before sett
 test("both transports block a fabricated report quote before settlement", { timeout: 45000 },
   t => exerciseBuyers(t, false, false, true));
 
+test("verification denials across both transports never execute, settle or log raw details", { timeout: 45000 },
+  t => exerciseBuyers(t, false, false, false, true));
+
 // A fresh loopback server and fixture state for each scenario.
-async function exerciseBuyers(t, partial, contradicted = false, badReport = false) {
+async function exerciseBuyers(t, partial, contradicted = false, badReport = false, denials = false) {
   const condition = contradicted ? "Envio gratuito" : "Warranty at least 1 year";
   const evidence = contradicted ? "O envio custa 7 euros" : "Warranty of twelve months";
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
   const env = process.env, argv = process.argv, exit = process.exitCode;
   const nativeFetch = globalThis.fetch, listen = http.Server.prototype.listen, lookup = dns.lookup;
   let server, local, payments = 0, executions = 0, failReport = false, failAi = false;
+  let rejectVerify, leaked = false, lastLocalTestRequest;
   const feedback = [], observedOutput = [], catalogue = [], delivered = [];
   const rows = [], posts = [], errors = [], blocked = [];
   process.env = {
@@ -212,6 +256,7 @@ async function exerciseBuyers(t, partial, contradicted = false, badReport = fals
     if (failAi) observedOutput.push(input, ...args);
     if (typeof input === "string" && input.startsWith("{")) {
       const row = JSON.parse(input);
+      if (denials && input.includes("private-test-marker")) leaked = true;
       if (row.event === "openai_model_check") catalogue.push(row);
       if (["http_request", "delivery_confirmed", "openai_failure", "mcp_execution_finished"].includes(row.event)) rows.push(row);
     }
@@ -237,6 +282,9 @@ async function exerciseBuyers(t, partial, contradicted = false, badReport = fals
       }
       const headers = new Headers(req.headers);
       headers.set("x-forwarded-proto", "https");
+      if (denials && headers.has("payment-signature")) {
+        lastLocalTestRequest = new Request(local + url.pathname, {method: "POST", headers, body, redirect: "error"});
+      }
       const response = await nativeFetch(local + url.pathname, {
         method: req.method, headers, body, redirect: "error", signal: req.signal,
       });
@@ -253,6 +301,14 @@ async function exerciseBuyers(t, partial, contradicted = false, badReport = fals
       assert.ok(["verify", "settle"].includes(op));
       const { paymentPayload: payload } = JSON.parse(init.body);
       const payer = payload.payload.authorization.from;
+      if (op === "verify" && rejectVerify === "parallel") {
+        const verify = payload.resource.url.endsWith("/verify-conditions");
+        if (verify) await new Promise(resolve => setTimeout(resolve, 25));
+        return Response.json({ isValid: false, invalidReason: verify ? "invalid_network" : "invalid_scheme" });
+      }
+      if (op === "verify" && rejectVerify) return Response.json({
+        isValid: false, invalidReason: rejectVerify.reason, invalidMessage: "private-test-marker", payer,
+      }, { status: rejectVerify.status });
       if (op === "verify") return Response.json({ isValid: true, payer });
       payments++;
       return Response.json({ ...settlement, payer });
@@ -309,6 +365,54 @@ async function exerciseBuyers(t, partial, contradicted = false, badReport = fals
     ["buyer", [example, "Summarize"]],
     ["verify-buyer", [example, condition]],
   ];
+  if (denials) {
+    const before = [payments, executions, posts.length];
+    failReport = false;
+    for (const [i, [file, args]] of fixtures.entries()) {
+      const [reason, status, expected] = [
+        ["invalid_exact_evm_signature", 200, "signature_invalid"],
+        ["invalid_exact_evm_insufficient_balance", 400, "insufficient_funds"],
+        ["invalid_exact_evm_nonce_already_used", 200, "nonce_used"],
+        ["private-test-marker", 200, "rejected_unknown"],
+        ["invalid_exact_evm_payload_authorization_valid_before", 400, "valid_before"],
+      ][i];
+      rejectVerify = { reason, status };
+      const start = rows.length;
+      process.argv = ["node", file, ...args];
+      try {
+        await import("../dist/" + file + ".js?denial=" + randomUUID());
+      } finally {
+        rejectVerify = undefined;
+        process.exitCode = exit;
+      }
+      const requests = rows.slice(start).filter(r => r.event === "http_request");
+      const denied = requests.filter(r => (r.mcpPaymentOutcome ?? r.paymentOutcome) === "verification_failed");
+      assert.equal(denied.length, 1, file);
+      assert.equal(denied[0].verificationFailureCategory, expected);
+      assert.equal(requests.filter(r => r.verificationFailureCategory).length, 1);
+      if (file !== "mcp-buyer") assert.equal(denied[0].status, 402);
+    }
+    const start = rows.length;
+    const pair = fixtures.slice(-2);
+    const retries = [];
+    for (const [file, args] of pair) {
+      rejectVerify = { reason: "invalid_signature", status: 200 };
+      process.argv = ["node", file, ...args];
+      await import("../dist/" + file + ".js?parallel=" + randomUUID());
+      process.exitCode = exit;
+      retries.push(lastLocalTestRequest);
+    }
+    rejectVerify = "parallel";
+    const results = await Promise.all(retries.map(req => nativeFetch(req)));
+    assert.deepEqual(results.map(r => r.status), [402, 402]);
+    const parallel = rows.slice(start).filter(r => r.verificationFailureCategory).slice(-2);
+    assert.deepEqual(Object.fromEntries(parallel.map(r => [r.path, r.verificationFailureCategory])),
+      { "/verify-conditions": "network_mismatch", "/analyze": "invalid_scheme" });
+    assert.equal(leaked, false);
+    assert.deepEqual([payments, executions, posts.length], before);
+    assert.deepEqual(blocked, []);
+    return;
+  }
   if (partial || contradicted || badReport) {
     const attempts = partial ? fixtures : fixtures.filter(([, args]) => args.includes(badReport ? "Summarize" : condition));
     assert.equal(attempts.length, partial ? 5 : 2);
@@ -346,6 +450,7 @@ async function exerciseBuyers(t, partial, contradicted = false, badReport = fals
       assert.equal(original.deliveryConfirmationRequested, true);
       assert.equal(original.deliveryOutcome, "response_finished");
       assert.equal(original.mcpSettlementSucceeded ?? original.paymentSettlementSucceeded, true);
+      assert.equal(original.verificationFailureCategory, undefined);
       assert.equal(original.journeyId, report.journeyId);
       assert.equal((await confirm(report)).status, 409);
       const matches = rows.filter(r => r.event === "delivery_confirmed" && r.paidRequestId === report.responseRequestId);

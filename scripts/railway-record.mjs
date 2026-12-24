@@ -68,9 +68,19 @@ export const aiFailures = new Set([
 const executionFailures = new Set([...aiFailures, "timeout", "dns_failure", "target_blocked",
   "download_limit", "invalid_evidence", "provider_failure", "upstream_http_failure", "unknown_failure"]);
 
+// Logs are untrusted; never group on arbitrary text or user-controlled keys.
+const verificationReasons = new Set([
+  "insufficient_funds", "signature_invalid", "signature_format", "signature_check_failed",
+  "valid_before", "valid_after", "nonce_used", "amount_mismatch", "invalid_amount",
+  "recipient_mismatch", "network_mismatch", "invalid_scheme", "requirements_mismatch",
+  "invalid_payload", "invalid_version", "simulation_failed", "token_mismatch",
+  "facilitator_timeout", "facilitator_response", "facilitator_access", "facilitator_limit",
+  "facilitator_server", "verification_exception", "rejected_unknown", "no_verifier_detail",
+]);
+
 export function paymentCounts() {
   return {
-    submitted: 0, verificationFailed: 0, verified: 0, executionFailed: 0,
+    submitted: 0, verificationFailed: 0, verificationReasons: {}, verified: 0, executionFailed: 0,
     executionSucceeded: 0, executionFailureCategories: {}, settlementFailed: 0, settled: 0,
     successfulExecutionWithoutConfirmedSettlement: 0, paidResponsesFinished: 0,
     confirmationRequested: 0, clientConfirmed: 0,
@@ -85,6 +95,12 @@ export function countPayment(counts, r) {
   const settlement = mcp ? r.mcpSettlementSucceeded : r.paymentSettlementSucceeded;
   if ((mcp ? r.mcpPaymentPayloadPresent : r.paymentSignaturePresent) === true) counts.submitted++;
   if (outcome === "verification_failed") counts.verificationFailed++;
+  if (outcome === "verification_failed" ||
+      (r.verificationFailureCategory && ["facilitator_unavailable", "payment_middleware_error", "transport_rejected"].includes(outcome))) {
+    const raw = r.verificationFailureCategory;
+    const key = verificationReasons.has(raw) ? raw : raw == null ? "unknown" : "other";
+    counts.verificationReasons[key] = (counts.verificationReasons[key] ?? 0) + 1;
+  }
   if ((mcp ? r.mcpPaymentVerified : r.paymentVerified) === true) counts.verified++;
   if (executed === false) {
     counts.executionFailed++;
