@@ -9,6 +9,7 @@ import { createCdpFacilitatorClient } from "@coinbase/cdp-sdk/x402";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { paymentMiddleware } from "@x402/express";
 import { createPaymentServer } from "./bazaar-forwarding.js";
+import { rejectionCategory, verificationException } from "./verification-diagnostics.js";
 import {
   createPaymentWrapper,
   type PaymentWrappedHandler,
@@ -193,7 +194,7 @@ type McpRequestTrace = {
   state: McpTraceState;
 };
 
-type RequestTrace = Omit<McpRequestTrace, "state">;
+type RequestTrace = Omit<McpRequestTrace, "state"> & { verification: { failure?: string } };
 
 const mcpRequestContext = new AsyncLocalStorage<McpRequestTrace>();
 const requestContext = new AsyncLocalStorage<RequestTrace>();
@@ -322,6 +323,10 @@ function getSafeErrorDetails(error: unknown): {
   code: string | number | null;
   message: string;
 } {
+  const state = mcpRequestContext.getStore()?.state;
+  if (state?.paymentPayloadPresent && !state.paymentVerified) {
+    return { name: "PaymentError", code: null, message: "Payment not verified" };
+  }
   const candidate = error as {
     name?: unknown;
     code?: unknown;
@@ -1051,6 +1056,16 @@ const paymentServer = createPaymentServer(facilitatorClient, {
   new ExactEvmScheme(),
 );
 
+// Observers only: no SDK directive, recovery, retry or change to the signed request.
+paymentServer.onAfterVerify(async ({ result }) => {
+  const trace = requestContext.getStore();
+  if (trace && result.isValid === false) {
+    trace.verification.failure = rejectionCategory(result.invalidReason);
+  }
+}).onVerifyFailure(async ({ error }) => {
+  const trace = requestContext.getStore();
+  if (trace) trace.verification.failure = verificationException(error);
+});
 await paymentServer.initialize();
 
 const paidConsultRequirements =
@@ -1956,6 +1971,7 @@ app.use((req, res, next) => {
   const sourceFingerprint = getSafeFingerprint(source);
   const clientFingerprint = getSafeFingerprint(`${source}\0${userAgent ?? ""}`);
   const mcpTraceState = createMcpTraceState();
+  const verification: RequestTrace["verification"] = {};
   let responseFinished = false;
 
   res.locals.requestId = requestId;
@@ -2093,6 +2109,10 @@ app.use((req, res, next) => {
         ? settlementResponse.transaction
         : null,
       paymentOutcome,
+      ...((verification.failure || paymentOutcome === "verification_failed" ||
+        mcpPaymentOutcome === "verification_failed") && {
+        verificationFailureCategory: verification.failure ?? "no_verifier_detail",
+      }),
       mcpProtocolVersion: isMcpEndpoint
         ? getSafeHeader(req.get("mcp-protocol-version"), 100)
         : null,
@@ -2211,6 +2231,7 @@ app.use((req, res, next) => {
   });
 
   requestContext.run({
+    verification,
     requestId,
     railwayRequestId,
     railwayEdge,
