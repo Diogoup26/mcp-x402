@@ -218,10 +218,12 @@ test("both transports block a fabricated report quote before settlement", { time
 
 test("verification denials across both transports never execute, settle or log raw details", { timeout: 45000 },
   t => exerciseBuyers(t, false, false, false, true));
+test("both transports deliver uncertainty, not an unsupported machine-readable confirmation", { timeout: 45000 },
+  t => exerciseBuyers(t, false, false, false, false, true));
 
 // A fresh loopback server and fixture state for each scenario.
-async function exerciseBuyers(t, partial, contradicted = false, badReport = false, denials = false) {
-  const condition = contradicted ? "Envio gratuito" : "Warranty at least 1 year";
+async function exerciseBuyers(t, partial, contradicted = false, badReport = false, denials = false, unsupported = false) {
+  const condition = unsupported ? "Certification ISO 9001 valid" : contradicted ? "Envio gratuito" : "Warranty at least 1 year";
   const evidence = contradicted ? "O envio custa 7 euros" : "Warranty of twelve months";
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
   const env = process.env, argv = process.argv, exit = process.exitCode;
@@ -285,12 +287,14 @@ async function exerciseBuyers(t, partial, contradicted = false, badReport = fals
       if (denials && headers.has("payment-signature")) {
         lastLocalTestRequest = new Request(local + url.pathname, {method: "POST", headers, body, redirect: "error"});
       }
+      const beforePayments = payments;
       const response = await nativeFetch(local + url.pathname, {
         method: req.method, headers, body, redirect: "error", signal: req.signal,
       });
       // Simulate the URL visible outside the loopback transport.
       Object.defineProperty(response, "url", { value: url.href });
-      if (response.ok && response.headers.has("payment-response")) delivered.push(await response.clone().text());
+      if (response.ok && (response.headers.has("payment-response") ||
+        (unsupported && url.pathname === "/mcp" && payments > beforePayments))) delivered.push(await response.clone().text());
       return response;
     }
     if (url.hostname === "api.cdp.coinbase.com") {
@@ -365,6 +369,29 @@ async function exerciseBuyers(t, partial, contradicted = false, badReport = fals
     ["buyer", [example, "Summarize"]],
     ["verify-buyer", [example, condition]],
   ];
+  if (unsupported) {
+    for (const [file, args] of fixtures.filter(([, args]) => args.includes(condition))) {
+      process.env.X402_CONFIRM_DELIVERY = "1";
+      process.argv = ["node", file, ...args];
+      await import("../dist/" + file + ".js?unsupported=" + randomUUID());
+      assert.equal(process.exitCode, exit);
+    }
+    assert.equal(executions, 2);
+    assert.equal(payments, 2); // simulated facilitator; no actual transfer.
+    assert.equal(delivered.length, 2);
+    for (const text of delivered) {
+      const data = text.trim().startsWith("{") ? text : text.split(/\r?\n/).filter(line => line.startsWith("data:")).at(-1).slice(5);
+      const body = JSON.parse(data);
+      const result = body.result?.structuredContent ?? body;
+      assert.equal(result.decisao.decisao, "incerto");
+      assert.equal(result.decisao.condicoes[0].estado, "incerta");
+      assert.equal(result.decisao.condicoes[0].prova, null);
+      assert.match(result.decisao.resumo, /^REVIEW/);
+    }
+    assert.deepEqual(blocked, []);
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (denials) {
     const before = [payments, executions, posts.length];
     failReport = false;

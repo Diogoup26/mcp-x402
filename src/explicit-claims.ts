@@ -19,7 +19,10 @@ function destination(text: string) {
   const excluded = /^(?:shipping|delivery) to (?:the )?([\p{L}-]+) is (?:not available|unavailable)$/u.exec(text)
     ?? /^(?:entregamos|enviamos|entrega|envio) (?:em|para) [\p{L} -]+, (?:exceto|salvo) (?:n[oa]s? |em )?([\p{L}-]+)$/u.exec(text);
   if (excluded) return { key: "ships:" + excluded[1], positive: false };
-  if (/^entrega em todo o território português$/u.test(text)) return { key: "ships:portugal", positive: true };
+  if (/^(?:entrega|entregamos|envio|enviamos) (?:em|para) (?:todo o território português|todo o portugal|todo o território de portugal)$/u.test(text) ||
+      /^(?:we )?(?:ship|deliver|shipping|delivery) (?:to all of portugal|throughout portugal)$/u.test(text)) return { key: "ships:portugal_all", positive: true };
+  if (/^(?:entrega|entregamos|envio|enviamos) (?:em|para) portugal continental$/u.test(text) ||
+      /^(?:we )?(?:ship|deliver|shipping|delivery) to mainland portugal$/u.test(text)) return { key: "ships:portugal_mainland", positive: true };
   const match = pt ?? en;
   return match && { key: "ships:" + match[2], positive: !match[1] };
 }
@@ -56,9 +59,6 @@ function policy(text: string): { key: string; positive: boolean } | null {
   };
   const excludes = /^(?:excluímos|não entregamos em|we do not ship to) ([\p{L}-]+)$/u.exec(text);
   if (excludes) return { key: "ships:" + excludes[1], positive: false };
-  if (/^(?:entregamos|enviamos|entrega|envio) (?:em|para) portugal continental$/u.test(text)) {
-    return { key: "ships:portugal", positive: true };
-  }
   text = text.replace(/^(?:o vendedor )?\(([^()]+)\)$/u, "$1");
   // A finite return window still permits returns. Preserve its duration for
   // a separate minimum-window comparison when the buyer requests one.
@@ -172,6 +172,13 @@ export function explicitVerdict(condition: string, citation: string): boolean | 
   const wanted = policy(need);
   const actual = policy(proof);
   if (wanted && actual && wanted.key === actual.key) return wanted.positive === actual.positive;
+  // Scope is part of the requirement. Mainland is not all of Portugal.
+  const portugalRegions = new Set(["ships:portugal_mainland", "ships:açores", "ships:azores", "ships:madeira"]);
+  if (wanted && actual) {
+    if (wanted.key === "ships:portugal_all" && portugalRegions.has(actual.key) && !actual.positive) return !wanted.positive;
+    if (actual.key === "ships:portugal_all" && actual.positive &&
+      (portugalRegions.has(wanted.key) || wanted.key === "ships:portugal")) return wanted.positive;
+  }
   if (wanted?.key.startsWith("ships:")) {
     const place = wanted.key.slice(6);
     const list = /^(?:(?:só|apenas) )?(?:entregamos|enviamos) (?:em|para) (?:os? |as? )?([\p{L}-]+)(?: e (?:os? |as? )?([\p{L}-]+))?$/u.exec(proof);

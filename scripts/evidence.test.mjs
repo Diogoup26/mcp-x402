@@ -142,8 +142,56 @@ test("the conclusion follows validated conditions, never the prose supplied by t
   assert.throws(() => verifiedConclusion(result("incerto", yes, {...yes, estado:"incerta", prova:null}),
     [yes.condicao, yes.condicao], page), {name:"EvidenceError"});
   const free = row("The page names a seller", "confirmada", "Example Store");
-  assert.match(verifiedConclusion(result("confirmado", free), [free.condicao], "Example Store").resumo,
-    /^REVIEW.*model interpretations/);
+  const uncertain = verifiedConclusion(result("confirmado", free), [free.condicao], "Example Store");
+  assert.match(uncertain.resumo, /^REVIEW.*model interpretations/);
+  assert.equal(uncertain.decisao, "incerto");
+  assert.equal(uncertain.condicoes[0].estado, "incerta");
+  assert.equal(uncertain.condicoes[0].prova, null);
+});
+
+test("authentic but irrelevant evidence cannot confirm or reject unsupported conditions", () => {
+  const examples = [
+    ["Certificação ISO 9001 válida", "O prazo de entrega é de 2 dias"],
+    ["Compatible with controller AX-782", "Product available in blue"],
+    ["Elegibilidade para adesão premium sem pagamento", "Envio gratuito"],
+    ["Material de aço inoxidável 316L", "Garantia de 2 anos"],
+  ];
+  for (const [condition, proof] of examples) {
+    for (const state of ["confirmada", "rejeitada"]) {
+      const answer = verifiedConclusion(result(overall[state], row(condition, state, proof)), [condition], proof);
+      assert.equal(answer.decisao, "incerto", condition);
+      assert.equal(answer.condicoes[0].estado, "incerta");
+      assert.equal(answer.condicoes[0].prova, null);
+      assert.doesNotMatch(answer.resumo, /^(AVANÇAR|PROCEED|REJEITAR|REJECT)/);
+    }
+  }
+  const unknown = row(examples[0][0], "confirmada", examples[0][1]);
+  const good = row("Garantia mínima de 2 anos", "confirmada", "Garantia de 3 anos");
+  const bad = row("Devoluções grátis", "rejeitada", "Devolução custa 5 €");
+  const page = [examples[0][1], good.prova, bad.prova].join(". ") + ".";
+  const mixed = verifiedConclusion(result("confirmado", unknown, good), [unknown.condicao, good.condicao], page);
+  assert.equal(mixed.decisao, "incerto");
+  assert.equal(mixed.condicoes[1].estado, "confirmada");
+  const rejected = verifiedConclusion(result("rejeitado", unknown, good, bad), [unknown.condicao, good.condicao, bad.condicao], page);
+  assert.equal(rejected.decisao, "rejeitado");
+  assert.equal(rejected.condicoes[0].estado, "incerta");
+  assert.match(rejected.resumo, /^REJEITAR/);
+});
+
+test("delivery coverage distinguishes all territory, mainland and individual islands", () => {
+  const need = "Entrega em todo o território português";
+  const mainland = "Entregamos em Portugal continental";
+  const exclusion = "Não entregamos nos Açores";
+  const page = mainland + ". " + exclusion + ". Não entregamos na Madeira.";
+  assert.throws(() => verifiedConclusion(result("confirmado", row(need, "confirmada", mainland)), [need], page), {name:"EvidenceError"});
+  const no = verifiedConclusion(result("rejeitado", row(need, "rejeitada", exclusion)), [need], page);
+  assert.equal(no.decisao, "rejeitado");
+  for (const condition of ["Entrega em Portugal continental", "Entrega nos Açores", "Entrega na Madeira", "Entrega em Portugal", need]) {
+    const yes = verifiedConclusion(result("confirmado", row(condition, "confirmada", need)), [condition], need);
+    assert.equal(yes.decisao, "confirmado", condition);
+  }
+  assert.throws(() => verifiedConclusion(result("confirmado", row(need, "confirmada", need)), [need], need + ". " + exclusion + "."), {name:"EvidenceError"});
+  assert.throws(() => checkEvidence(result("confirmado", row("Entrega em Portugal", "confirmada", mainland)), ["Entrega em Portugal"], mainland), {name:"EvidenceError"});
 });
 
 test("conflicting standalone statements, clipped restrictions and unrelated costs cannot support a yes", () => {
@@ -411,7 +459,7 @@ test("do not narrow positive evidence to just one wording", () => {
     ["Free returns", "Free returns within 30 days."],
     ["Garantia mínima de 24 meses", "Todos os produtos têm garantia de 3 anos."],
     ["Preço máximo de 50 euros", "€49.90"],
-    ["Entrega em Portugal", "Entregamos em Portugal continental."],
+    ["Entrega em Portugal continental", "Entregamos em Portugal continental."],
   ]) assert.doesNotThrow(() => checkEvidence(result("confirmado", row(condition, "confirmada", proof)), [condition], proof));
 });
 
