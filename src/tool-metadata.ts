@@ -6,7 +6,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   analisar_url:
     "Use to fetch one public HTTP or HTTPS page and return a source-bounded report with summary, facts, risks and recommended actions. The optional objective controls focus but is never evidence. It does not consult other sources; use verificar_condicoes for condition-by-condition decisions. PT: Analisa uma página pública sem usar fontes externas.",
   verificar_condicoes:
-    "Use before an agent trusts, buys or acts to test 1 to 10 explicit conditions against one public HTTP or HTTPS page. Best fits offer and warranty checks, seller identity or authorization checks, and policy compliance checks. Returns confirmed, rejected or uncertain for every condition with textual evidence when available, plus source, verifiedAt, verificationId and pageHash. Missing evidence produces uncertain, not a false confirmation. Use preview_verification first when the buyer needs a free example. PT: Verifica condições com prova auditável.",
+    "Use before an agent trusts, buys or acts to test 1 to 10 explicit conditions against one public HTTP or HTTPS page. Best fits offer and warranty checks, explicit seller authorization and policy compliance. Returns confirmed, rejected or uncertain for every condition with textual evidence when independently comparable, plus source, verifiedAt, verificationId and pageHash. Seller identity and other unsupported claims may remain uncertain. Use preview_verification first for a free example. PT: Verifica condições com prova auditável.",
 } as const;
 
 export const BAZAAR_TOOL_DESCRIPTIONS = {
@@ -15,7 +15,7 @@ export const BAZAAR_TOOL_DESCRIPTIONS = {
   analisar_url:
     "Use to fetch one public HTTP or HTTPS page and return a source-bounded report with summary, extracted facts, risks and recommended actions. The optional objective controls focus. It does not consult external sources; use verificar_condicoes for per-condition evidence.",
   verificar_condicoes:
-    "Use to test 1 to 10 explicit conditions against one public HTTP or HTTPS page before an agent buys, trusts or acts. Optimized for offer and warranty checks, seller identity or authorization checks, and policy compliance checks. Returns confirmed, rejected or uncertain for each condition with quoted evidence, plus source, verification time, verification ID and page hash. Missing evidence produces uncertain.",
+    "Use to test 1 to 10 explicit conditions against one public HTTP or HTTPS page before an agent buys, trusts or acts. Optimized for offer and warranty checks, explicit authorization and policy terms. Returns confirmed, rejected or uncertain for each condition with independently comparable quoted evidence, plus source, verification time, verification ID and page hash. Missing or unsupported evidence produces uncertain.",
 } as const;
 
 export const VERIFICATION_USE_CASES = [
@@ -78,7 +78,7 @@ export const VERIFICATION_PREVIEW_CASES = {
       url: "https://seller.example/about",
       condicoes: [
         "The page identifies the legal seller.",
-        "The seller claims to be an authorized manufacturer reseller.",
+        "The seller is authorized.",
         "The page provides a verifiable company registration number.",
       ],
       contexto: "Seller trust verification before purchase.",
@@ -92,14 +92,14 @@ export const VERIFICATION_PREVIEW_CASES = {
         condicoes: [
           {
             condicao: "The page identifies the legal seller.",
-            estado: "confirmada",
-            prova: "Example Seller Europe, Lda.",
-            explicacao: "The page explicitly names the legal seller.",
+            estado: "incerta",
+            prova: null,
+            explicacao: "A seller name alone does not establish legal identity or independent registration.",
           },
           {
-            condicao: "The seller claims to be an authorized manufacturer reseller.",
+            condicao: "The seller is authorized.",
             estado: "rejeitada",
-            prova: "We are an independent reseller and are not manufacturer-authorized.",
+            prova: "The seller is not authorized.",
             explicacao: "The page explicitly contradicts manufacturer authorization.",
           },
           {
@@ -137,15 +137,15 @@ export const VERIFICATION_PREVIEW_CASES = {
         condicoes: [
           {
             condicao: "The policy states how personal data is deleted.",
-            estado: "confirmada",
-            prova: "Account data is deleted within 30 days of a verified request.",
-            explicacao: "The policy describes a concrete deletion process.",
+            estado: "incerta",
+            prova: null,
+            explicacao: "The relationship between deletion language and this open-ended requirement cannot be independently established.",
           },
           {
             condicao: "The subscription can be cancelled without a penalty.",
             estado: "rejeitada",
-            prova: "Early cancellation is subject to a two-month service fee.",
-            explicacao: "The stated fee contradicts cancellation without penalty.",
+            prova: "Cancellation incurs a penalty.",
+            explicacao: "The stated penalty contradicts cancellation without penalty.",
           },
           {
             condicao: "The policy identifies a response time for support requests.",
@@ -155,7 +155,7 @@ export const VERIFICATION_PREVIEW_CASES = {
           },
         ],
         resumo:
-          "REJECT — early cancellation incurs a fee. Confirm support response time separately.",
+          "REJECT — cancellation incurs a penalty. Confirm the deletion process and support response time separately.",
       },
       verificationId: "22222222-2222-4222-8222-222222222222",
       pageHash:

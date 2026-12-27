@@ -32,6 +32,13 @@ Each verification includes the final source URL, page title, timestamp, conditio
 | Seller trust | Whether the page identifies the seller and supports authorization or registration claims |
 | Policy compliance | Whether terms or policies contain required cancellation, privacy or support conditions |
 
+An exact quotation is not sufficient on its own: a condition is confirmed or
+rejected only where the service can independently compare the claim with its
+quoted evidence. Open-ended requirements, such as legal seller identity or
+registration, privacy and support claims, may return `incerto` even if related
+text is present. The page report is an interpretation, not a verification of
+arbitrary factual claims. No external registry or legal identity check is performed.
+
 Use the free `preview_verification` MCP tool or the free HTTP endpoint
 `POST /preview/verify-conditions` first when the buyer needs to inspect
 the complete result contract without fetching a page, calling OpenAI or making a

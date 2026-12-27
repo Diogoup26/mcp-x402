@@ -165,7 +165,7 @@ test("publishes three free buyer-oriented verification previews", () => {
     assert.match(preview.output.decisao.resumo, /^REJECT/);
     assert.deepEqual(
       preview.output.decisao.condicoes.map(({ estado }) => estado),
-      ["confirmada", "rejeitada", "incerta"],
+      useCase === "offer_terms" ? ["confirmada", "rejeitada", "incerta"] : ["incerta", "rejeitada", "incerta"],
     );
     assert.match(preview.output.pageHash, /^sha256:[a-f0-9]{64}$/);
   }
