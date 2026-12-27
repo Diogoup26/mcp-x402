@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { verificationDecisionSchema } from "../dist/paid-results.js";
-import { load } from "cheerio";
 import { checkEvidence, verificationText } from "../dist/evidence.js";
 import { explicitVerdict } from "../dist/explicit-claims.js";
 import { pageReport, verifiedConclusion } from "../dist/answer-quality.js";
@@ -183,17 +182,19 @@ test("page excerpts keep visible block breaks without splitting inline words", (
     ["<p>Oferta</p><p>Produto <strong>em</strong> stock.</p>", "Produto em stock."],
     ["Preços<br>19,99 €<hr>devoluções", "19,99 €"],
   ]) {
-    const page = verificationText(load("<main>" + markup + "<p>Other terms and conditions apply. Please consult the product and service specifications before purchase.</p></main>"), null, 12000);
+    const page = verificationText("<main>" + markup + "<p>Other terms and conditions apply. Please consult the product and service specifications before purchase.</p></main>", null, 12000);
     assert.ok(page.length > 80);
     assert.doesNotThrow(() => checkEvidence(result("confirmado", row("Item", "confirmada", proof)), ["Item"], page));
   }
-  const negated = verificationText(load("<main>un<b>available</b></main>"), null, 12000);
+  const negated = verificationText("<main>un<b>available</b></main>", null, 12000);
   assert.equal(negated, "unavailable");
   assert.throws(() => checkEvidence(result("confirmado", row("Item", "confirmada", "available")), ["Item"], negated));
-  assert.equal(verificationText(load(""), "Product <A> costs 10 €", 100), "Product <A> costs 10 €");
-  assert.equal(verificationText(load(""), "Price 50.99 EUR", 8), "Price");
-  assert.equal(verificationText(load(""), "Price 1 200,99 EUR", 8), "Price");
-  assert.equal(verificationText(load(""), "Price 20 EUR", 8), "Price 20");
+  assert.equal(verificationText("", "Product <A> costs 10 €", 100), "Product <A> costs 10 €");
+  assert.equal(verificationText("", "Price 50.99 EUR", 8), "Price");
+  assert.equal(verificationText("", "Price 1 200,99 EUR", 8), "Price");
+  assert.equal(verificationText("", "Price 20 EUR", 8), "Price 20");
+  assert.equal(verificationText("<main>Visible <script>Hidden</script><div hidden>Hidden</div><template>Hidden</template> text</main>", null, 100), "Visible text");
+  assert.throws(() => verificationText("<div>".repeat(520) + "Text" + "</div>".repeat(520), null, 100), /complexidade/);
 });
 
 test("citations cannot cut through a word or a numeric amount", () => {
