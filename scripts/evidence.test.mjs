@@ -4,6 +4,7 @@ import { verificationDecisionSchema } from "../dist/paid-results.js";
 import { checkEvidence, verificationText } from "../dist/evidence.js";
 import { explicitVerdict } from "../dist/explicit-claims.js";
 import { pageReport, verifiedConclusion } from "../dist/answer-quality.js";
+import { VERIFICATION_PREVIEW_CASES, BAZAAR_TOOL_EXAMPLES } from "../dist/tool-metadata.js";
 
 // Synthetic cases. Each row has an independent requirement and five source
 // excerpts, labelled by hand. The labels never enter the page or the request.
@@ -192,6 +193,20 @@ test("delivery coverage distinguishes all territory, mainland and individual isl
   }
   assert.throws(() => verifiedConclusion(result("confirmado", row(need, "confirmada", need)), [need], need + ". " + exclusion + "."), {name:"EvidenceError"});
   assert.throws(() => checkEvidence(result("confirmado", row("Entrega em Portugal", "confirmada", mainland)), ["Entrega em Portugal"], mainland), {name:"EvidenceError"});
+});
+
+test("advertised static cases agree with the live verdict guard on the supplied reference excerpts", () => {
+  for (const example of [...Object.values(VERIFICATION_PREVIEW_CASES), BAZAAR_TOOL_EXAMPLES.verificar_condicoes]) {
+    const expected = example.output.decisao;
+    const evidence = expected.condicoes.flatMap(r => r.prova ? [r.prova] : []).join(". ");
+    const checked = verifiedConclusion(expected, example.input.condicoes, evidence);
+    assert.equal(checked.decisao, expected.decisao);
+    assert.deepEqual(checked.condicoes.map(r => [r.estado,r.prova]), expected.condicoes.map(r => [r.estado,r.prova]));
+  }
+  const condition = "The subscription can be cancelled without a penalty";
+  assert.equal(explicitVerdict(condition, "Cancellation incurs a penalty"), false);
+  assert.equal(explicitVerdict(condition, "Cancellation without penalty"), true);
+  assert.equal(explicitVerdict(condition, "Cancellation without penalty only for annual plans"), null);
 });
 
 test("conflicting standalone statements, clipped restrictions and unrelated costs cannot support a yes", () => {

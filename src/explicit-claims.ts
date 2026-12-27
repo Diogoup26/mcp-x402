@@ -29,6 +29,9 @@ function destination(text: string) {
 
 // Compare like with like. Paying for delivery says nothing about refunds.
 const policies: [string, RegExp, RegExp][] = [
+  ["penalty-free-cancellation",
+    /^(?:(?:the )?subscription can be cancelled without (?:a )?penalty|cancellation without (?:a )?penalty|cancel(?:lation)? without (?:a )?penalty|cancelamento sem penalização)$/u,
+    /^(?:cancellation (?:incurs|carries|is subject to) (?:a )?penalty|cancelamento (?:tem|implica) penalização)$/u],
   ["free-returns",
     /^(?:devoluç(?:ão|ões) (?:grátis|gratuita|sem custos)|retours? (?:gratuits?|sans frais)|devoluciones gratis|kostenlose rücksendung|free return shipping)$/u,
     /^(?:retours? aux frais du client|(?:o )?comprador paga (?:os portes de devolução|a devolução)|devolução paga|customer pays return shipping)$/u],
