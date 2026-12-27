@@ -1,4 +1,4 @@
-﻿import { lookup } from "node:dns/promises";
+﻿import { publicPageAgent } from "./public-page.js";
 import { isIP } from "node:net";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -16,7 +16,6 @@ import {
   type PaymentWrapperConfig,
 } from "@x402/mcp";
 import { declareDiscoveryExtension } from '@x402/extensions/bazaar';
-import { load } from "cheerio";
 import OpenAI from "openai";
 import { DEFAULT_OPENAI_MODEL, estimateModelCostUsd } from "./openai-model.js";
 import { InferenceFailure, inferenceFailure, inspectModel, requireAnswer } from "./inference.js";
@@ -56,7 +55,7 @@ import {
 } from "./delivery.js";
 import { paidToolOutput, schemasForMcp } from "./mcp-paid-output.js";
 import { verifiedConclusion, pageReport } from "./answer-quality.js";
-import { EvidenceError, verificationText } from "./evidence.js";
+import { EvidenceError, extractVisiblePage } from "./evidence.js";
 import {
   BAZAAR_ARGUMENT_DESCRIPTIONS,
   BAZAAR_OUTPUT_SCHEMAS,
@@ -783,62 +782,6 @@ async function generateAnswer(
   return requireAnswer(response);
 }
 
-function isBlockedIp(address: string): boolean {
-  const normalized = address.toLowerCase().replace(/^\[|\]$/g, "");
-  const mappedIpv4 = normalized.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/)?.[1];
-
-  if (mappedIpv4) {
-    return isBlockedIp(mappedIpv4);
-  }
-
-  if (isIP(normalized) === 4) {
-    const octets = normalized.split(".").map(Number);
-    const a = octets[0] ?? -1;
-    const b = octets[1] ?? -1;
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    );
-  }
-
-  if (isIP(normalized) === 6) {
-    return (
-      normalized === "::" ||
-      normalized === "::1" ||
-      /^(fc|fd)/.test(normalized) ||
-      /^fe[89ab]/.test(normalized)
-    );
-  }
-
-  return true;
-}
-
-async function assertPublicUrl(url: URL): Promise<void> {
-  if (!['http:', 'https:'].includes(url.protocol)) {
-    throw new Error("Apenas URLs HTTP ou HTTPS são permitidos.");
-  }
-
-  if (url.username || url.password) {
-    throw new Error("URLs com utilizador ou palavra-passe não são permitidos.");
-  }
-
-  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
-    throw new Error("Endereços locais não são permitidos.");
-  }
-
-  const addresses = await lookup(hostname, { all: true, verbatim: true });
-  if (addresses.length === 0 || addresses.some(({ address }) => isBlockedIp(address))) {
-    throw new Error("O endereço resolve para uma rede privada ou reservada.");
-  }
-}
-
 async function readLimitedText(response: Response): Promise<string> {
   const contentLength = Number(response.headers.get("content-length") ?? 0);
   if (contentLength > MAX_DOWNLOAD_BYTES) {
@@ -878,47 +821,43 @@ async function extractPage(inputUrl: string): Promise<ExtractedPage> {
   }
 
   for (let redirect = 0; redirect <= 3; redirect += 1) {
-    await assertPublicUrl(currentUrl);
+    const dispatcher = await publicPageAgent(currentUrl);
+    try {
+      const options = {
+        redirect: "manual" as const,
+        dispatcher,
+        headers: {
+          "User-Agent": "DiogoMCP/1.0 (+URL analysis service)",
+          Accept: "text/html,text/plain,application/xhtml+xml",
+        },
+        signal: AbortSignal.timeout(15_000),
+      };
+      const response = await fetch(currentUrl, options);
 
-    const response = await fetch(currentUrl, {
-      redirect: "manual",
-      headers: {
-        "User-Agent": "DiogoMCP/1.0 (+URL analysis service)",
-        Accept: "text/html,text/plain,application/xhtml+xml",
-      },
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get("location");
-      if (!location) {
-        throw new Error("Redirecionamento sem destino.");
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get("location");
+        if (!location) throw new Error("Redirecionamento sem destino.");
+        await response.body?.cancel();
+        currentUrl = new URL(location, currentUrl);
+        continue;
       }
-      currentUrl = new URL(location, currentUrl);
-      continue;
+
+      if (!response.ok) throw new Error(`A página respondeu com HTTP ${response.status}.`);
+
+      const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+      if (!contentType.includes("text/html") && !contentType.includes("text/plain") && !contentType.includes("application/xhtml+xml")) {
+        throw new Error("O endereço não devolveu uma página de texto ou HTML.");
+      }
+
+      const html = await readLimitedText(response);
+      const { title, text } = extractVisiblePage(html, contentType.startsWith("text/plain") ? html : null, MAX_ANALYSIS_CHARS);
+
+      if (text.length < 80) throw new Error("Não foi possível extrair texto suficiente da página.");
+
+      return { finalUrl: currentUrl.toString(), title, text };
+    } finally {
+      await dispatcher.destroy();
     }
-
-    if (!response.ok) {
-      throw new Error(`A página respondeu com HTTP ${response.status}.`);
-    }
-
-    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-    if (!contentType.includes("text/html") && !contentType.includes("text/plain") && !contentType.includes("application/xhtml+xml")) {
-      throw new Error("O endereço não devolveu uma página de texto ou HTML.");
-    }
-
-    const html = await readLimitedText(response);
-    const $ = load(html);
-    $("script, style, noscript, svg, nav, footer, header, form").remove();
-
-    const title = $("title").first().text().replace(/\s+/g, " ").trim();
-    const text = verificationText($, contentType.startsWith("text/plain") ? html : null, MAX_ANALYSIS_CHARS);
-
-    if (text.length < 80) {
-      throw new Error("Não foi possível extrair texto suficiente da página.");
-    }
-
-    return { finalUrl: currentUrl.toString(), title, text };
   }
 
   throw new Error("A página excedeu o limite de três redirecionamentos.");

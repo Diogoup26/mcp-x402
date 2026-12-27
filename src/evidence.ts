@@ -1,5 +1,5 @@
 import type { VerificationDecision } from "./paid-results.js";
-import type { CheerioAPI } from "cheerio";
+import { parse, type DefaultTreeAdapterMap } from "parse5";
 import { explicitVerdict, comparable, requirement } from "./explicit-claims.js";
 
 export class EvidenceError extends Error {
@@ -15,24 +15,64 @@ function normalize(text: string) {
 
 // Preserve visible breaks in the exact text sent to the model, checked for
 // evidence and hashed. Inline formatting inside a word must stay intact.
-export function verificationText($: CheerioAPI, plain: string | null, limit: number) {
-  let text: string;
-  if (plain !== null) {
-    text = normalize(plain);
-  } else {
-    $("br,hr").replaceWith(" ");
-    $("address,article,aside,blockquote,dd,details,div,dl,dt,figcaption,figure,h1,h2,h3,h4,h5,h6,li,main,ol,p,pre,section,summary,table,td,th,tr,ul")
-      .prepend(" ").append(" ");
-    const preferred = $("main, article").first();
-    text = normalize((preferred.length ? preferred : $("body")).text());
+type HtmlNode = DefaultTreeAdapterMap["node"];
+const excludedTags = new Set("script style noscript svg nav footer header form template iframe object".split(" "));
+const blockTags = new Set("address article aside blockquote dd details div dl dt figcaption figure h1 h2 h3 h4 h5 h6 li main ol p pre section summary table td th tr ul br hr".split(" "));
+const tag = (node: HtmlNode) => "tagName" in node ? node.tagName : "";
+const hidden = (node: HtmlNode) => excludedTags.has(tag(node)) ||
+  ("attrs" in node && node.attrs.some(a => a.name === "hidden" || (a.name === "aria-hidden" && a.value === "true")));
+
+// Iterative traversal avoids recursive DOM operations and bounds structural
+// complexity before accepting any evidence. No scripts or external files run.
+function visit(root: HtmlNode, onEnter: (node: HtmlNode) => void, onExit?: (node: HtmlNode) => void) {
+  const stack: { node: HtmlNode; depth: number; exit?: boolean }[] = [{node: root, depth: 0}];
+  let count = 0;
+  while (stack.length) {
+    const item = stack.pop()!;
+    if (item.exit) { onExit?.(item.node); continue; }
+    if (++count > 100_000 || item.depth > 512) throw new Error("A página excede o limite de complexidade HTML.");
+    if (hidden(item.node)) continue;
+    onEnter(item.node);
+    if (onExit) stack.push({ ...item, exit: true });
+    if ("childNodes" in item.node) {
+      for (let i = item.node.childNodes.length - 1; i >= 0; i--) {
+        stack.push({ node: item.node.childNodes[i]!, depth: item.depth + 1 });
+      }
+    }
+  }
+}
+function visibleText(root: HtmlNode) {
+  const chunks: string[] = [];
+  visit(root, node => {
+    if (blockTags.has(tag(node))) chunks.push(" ");
+    if ("value" in node && node.nodeName === "#text") chunks.push(node.value);
+  }, node => { if (blockTags.has(tag(node))) chunks.push(" "); });
+  return normalize(chunks.join(""));
+}
+export function extractVisiblePage(html: string, plain: string | null, limit: number) {
+  let title = "", text: string;
+  if (plain !== null) text = normalize(plain);
+  else {
+    const document = parse(html);
+    let body: HtmlNode | undefined, preferred: HtmlNode | undefined, titleNode: HtmlNode | undefined;
+    visit(document, node => {
+      if (tag(node) === "body" && !body) body = node;
+      if (["main", "article"].includes(tag(node)) && !preferred) preferred = node;
+      if (tag(node) === "title" && !titleNode) titleNode = node;
+    });
+    title = titleNode ? visibleText(titleNode) : "";
+    text = visibleText(preferred ?? body ?? document);
   }
   // Never turn a truncated word or price into a whole piece of evidence.
-  if (text.length <= limit) return text;
+  if (text.length <= limit) return { title, text };
   let end = text.lastIndexOf(" ", limit);
   while (end > 0 && /[0-9]/.test(text[end - 1]!) && /^[0-9]{3}(?![0-9])/.test(text.slice(end + 1, end + 5))) {
     end = text.lastIndexOf(" ", end - 1);
   }
-  return end > 0 ? text.slice(0, end) : "";
+  return { title, text: end > 0 ? text.slice(0, end) : "" };
+}
+export function verificationText(html: string, plain: string | null, limit: number) {
+  return extractVisiblePage(html, plain, limit).text;
 }
 
 const words = new Intl.Segmenter("und", { granularity: "word" });
